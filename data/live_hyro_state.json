@@ -1,5 +1,11 @@
 {
   "active_positions": {
+    "AVAXUSDT": {
+      "entry_price": 6.4741,
+      "poi": 6.47315,
+      "side": "long",
+      "size": 346.61188427735135
+    },
     "BTCUSDT": {
       "entry_price": 59288.7,
       "poi": 59229.5,
@@ -27,7 +33,7 @@
     "2026-11-26": -0.3285387258240189,
     "2026-11-27": -0.4670500863399684,
     "2026-11-28": -0.5327620708299764,
-    "2026-11-29": -0.1954082866798126
+    "2026-11-29": -0.21284035338563628
   },
   "day_start_balance": 10662.339763212172,
   "days_traded": [
@@ -55,10 +61,10 @@
   "last_wallet_balance": 10623.061864660674,
   "symbols": {
     "AVAXUSDT": {
-      "active_sl_price": 0.0,
-      "active_tp_price": 0.0,
+      "active_sl_price": 6.366198333333333,
+      "active_tp_price": 7.121510000000001,
       "peak_px": 0.0,
-      "pending_poi": 6.4799500000000005
+      "pending_poi": 6.47315
     },
     "BTCUSDT": {
       "active_sl_price": 60276.87499166666,
