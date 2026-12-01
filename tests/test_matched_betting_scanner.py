@@ -1,0 +1,235 @@
+"""Tests unitaires pour tools/matched_betting_scanner.py."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from tools.matched_betting_scanner import (
+    format_telegram_report,
+    rank_candidates,
+)
+
+
+def _sample_events(now: datetime) -> dict[str, list[dict]]:
+    soon = (now + timedelta(hours=5)).isoformat().replace("+00:00", "Z")
+    too_soon = (now + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+    later = (now + timedelta(hours=18)).isoformat().replace("+00:00", "Z")
+
+    return {
+        "basketball_nba": [
+            # Strong 2-way opportunity: Winamax 5.00 vs Unibet 1.24 -> TRJ 99.36%, +77.42 EUR
+            {
+                "id": "nba_1",
+                "home_team": "Golden State Warriors",
+                "away_team": "Utah Jazz",
+                "commence_time": soon,
+                "bookmakers": [
+                    {
+                        "key": "winamax_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Utah Jazz", "price": 5.00},
+                                    {"name": "Golden State Warriors", "price": 1.18},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "key": "unibet_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Utah Jazz", "price": 4.40},
+                                    {"name": "Golden State Warriors", "price": 1.24},
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            },
+            # Too soon (< 20 min) -> must be ignored!
+            {
+                "id": "nba_live",
+                "home_team": "Boston Celtics",
+                "away_team": "Detroit Pistons",
+                "commence_time": too_soon,
+                "bookmakers": [
+                    {
+                        "key": "winamax_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Detroit Pistons", "price": 5.50},
+                                    {"name": "Boston Celtics", "price": 1.20},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "key": "betclic_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Detroit Pistons", "price": 5.00},
+                                    {"name": "Boston Celtics", "price": 1.25},
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            },
+        ],
+        "soccer_epl": [
+            # 3-way 1N2 + totals (.5 line OK, integer 2.0 line must be ignored!)
+            {
+                "id": "epl_1",
+                "home_team": "Liverpool",
+                "away_team": "Sunderland",
+                "commence_time": later,
+                "bookmakers": [
+                    {
+                        "key": "winamax_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Liverpool", "price": 1.24},
+                                    {"name": "Draw", "price": 5.20},
+                                    {"name": "Sunderland", "price": 9.50},
+                                ],
+                            },
+                            {
+                                "key": "totals",
+                                "outcomes": [
+                                    {"name": "Over", "point": 4.5, "price": 4.50},
+                                    {"name": "Under", "point": 4.5, "price": 1.20},
+                                    {"name": "Over", "point": 2.0, "price": 4.50},
+                                    {"name": "Under", "point": 2.0, "price": 1.25},
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "key": "betclic_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Liverpool", "price": 1.32},
+                                    {"name": "Draw", "price": 4.80},
+                                    {"name": "Sunderland", "price": 10.00},
+                                ],
+                            },
+                            {
+                                "key": "totals",
+                                "outcomes": [
+                                    {"name": "Over", "point": 4.5, "price": 4.10},
+                                    {"name": "Under", "point": 4.5, "price": 1.25},
+                                    {"name": "Over", "point": 2.0, "price": 4.10},
+                                    {"name": "Under", "point": 2.0, "price": 1.28},
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_rank_candidates_cash_winamax_vs_any() -> None:
+    now = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
+    cands = rank_candidates(
+        events_by_sport=_sample_events(now),
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="any_fr",
+        max_capital=600.0,
+        min_trj=93.0,
+        now_utc=now,
+    )
+    # nba_live must be filtered out; top candidate must be nba_1 (+77.42 EUR)
+    assert len(cands) == 2
+    assert all(c.event_id != "nba_live" for c in cands)
+    assert cands[0].event_id == "nba_1"
+    assert cands[0].bonus_book == "winamax_fr"
+    assert cands[0].hedge_legs[0][0] == "unibet_fr"
+    assert abs(cands[0].result.guaranteed_profit - 77.42) <= 0.02
+    assert cands[0].o2_target_2way is not None
+
+    # Second candidate is epl_1 (totals 4.5 @ 4.50 vs 1.25 -> TRJ 97.83% > 3-way 1N2, integer 2.0 ignored)
+    assert cands[1].event_id == "epl_1"
+    assert cands[1].market_type == "totals_2way"
+    assert "4.5" in cands[1].market_desc
+
+
+def test_rank_candidates_never_hedges_on_same_bookmaker() -> None:
+    now = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
+    cands = rank_candidates(
+        events_by_sport=_sample_events(now),
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="winamax_fr",
+        now_utc=now,
+    )
+    assert cands == []
+
+
+def test_rank_candidates_fb_refund_and_freebet() -> None:
+    now = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
+    # Unibet as bonus, Winamax as hedge (Wave 1/2 real workflow!)
+    cands_fb = rank_candidates(
+        events_by_sport=_sample_events(now),
+        mode="freebet",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="unibet_fr",
+        now_utc=now,
+    )
+    assert len(cands_fb) == 1
+    assert cands_fb[0].result.guaranteed_profit > 75.0
+
+    cands_fbr = rank_candidates(
+        events_by_sport=_sample_events(now),
+        mode="fb-refund",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="unibet_fr",
+        tau=0.70,
+        now_utc=now,
+    )
+    assert len(cands_fbr) == 1
+    assert abs(cands_fbr[0].result.guaranteed_profit - 53.22) <= 0.05
+
+
+def test_format_telegram_report_clean_and_bounded() -> None:
+    now = datetime(2026, 12, 1, 22, 0, tzinfo=timezone.utc)
+    cands = rank_candidates(
+        events_by_sport=_sample_events(now),
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="any_fr",
+        now_utc=now,
+    )
+    msg = format_telegram_report(
+        candidates=cands,
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="any_fr",
+        sports_scanned=["basketball_nba", "soccer_epl"],
+        requests_remaining="493",
+    )
+    assert "[SCANNER MATCHED BETTING ANJ]" in msg
+    assert "+77.42 EUR GARANTI" in msg
+    assert "Golden State Warriors vs Utah Jazz" in msg
+    assert "493 req." in msg
+    assert len(msg) <= 4000

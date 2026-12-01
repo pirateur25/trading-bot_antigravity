@@ -1,0 +1,113 @@
+name: ANJ Matched Betting Scanner -> Telegram
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Type d'offre (cash=Winamax/PMU, freebet=SNR, fb-refund=Unibet/Betclic, qualify=DAZN)"
+        required: true
+        default: "cash"
+        type: choice
+        options:
+          - cash
+          - freebet
+          - fb-refund
+          - qualify
+      stake:
+        description: "Montant de la mise ou du Freebet en EUR (ex: 100, 50, 15)"
+        required: true
+        default: "100"
+        type: string
+      bonus_book:
+        description: "Bookmaker ou vous utilisez votre bonus (any_fr pour Betsson/Bet365/Bwin/etc.)"
+        required: true
+        default: "winamax_fr"
+        type: choice
+        options:
+          - winamax_fr
+          - pmu_fr
+          - unibet_fr
+          - betclic_fr
+          - netbet_fr
+          - any_fr
+      hedge_book:
+        description: "Bookmaker de couverture (any_fr pour Pari #1 / CircusBet, puis winamax_fr)"
+        required: true
+        default: "any_fr"
+        type: choice
+        options:
+          - any_fr
+          - winamax_fr
+          - unibet_fr
+          - betclic_fr
+          - pmu_fr
+          - netbet_fr
+      sports:
+        description: "Ligues a scanner (top_fr = ~7 credits sur 500 gratuits/mois)"
+        required: true
+        default: "top_fr"
+        type: choice
+        options:
+          - top_fr
+          - football
+          - two_way
+          - all
+      include_totals:
+        description: "Scanner aussi Plus/Moins de buts/points (+1 credit/sport)"
+        required: false
+        default: false
+        type: boolean
+      max_capital:
+        description: "Plafond de capital total immobilise en EUR (defaut: 600)"
+        required: true
+        default: "600"
+        type: string
+      min_trj:
+        description: "TRJ minimum inter-bookmakers en % (defaut: 93.5)"
+        required: true
+        default: "93.5"
+        type: string
+      max_hours:
+        description: "Fenetre horaire max avant coup d'envoi en heures (defaut: 72)"
+        required: true
+        default: "72"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  scan-anj-odds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run ANJ Matched Betting Scanner & Send Telegram Alert
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          TOTALS_FLAG=""
+          if [ "${{ inputs.include_totals }}" = "true" ]; then
+            TOTALS_FLAG="--include-totals"
+          fi
+          python3 tools/matched_betting_scanner.py \
+            --mode "${{ inputs.mode }}" \
+            --stake "${{ inputs.stake }}" \
+            --bonus-book "${{ inputs.bonus_book }}" \
+            --hedge-book "${{ inputs.hedge_book }}" \
+            --sports "${{ inputs.sports }}" \
+            --max-capital "${{ inputs.max_capital }}" \
+            --min-trj "${{ inputs.min_trj }}" \
+            --max-hours "${{ inputs.max_hours }}" \
+            $TOTALS_FLAG
