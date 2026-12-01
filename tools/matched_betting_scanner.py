@@ -110,13 +110,22 @@ class CandidateBet:
     event_id: str
     match_label: str
     commence_utc: datetime
-    market_type: str  # "h2h_2way", "h2h_3way", "totals_2way"
+    market_type: str  # "h2h_2way", "h2h_3way", "totals_2way", "spreads_2way"
     market_desc: str
     bonus_book: str
     bonus_outcome: str
     hedge_legs: tuple[tuple[str, str, float, float], ...]  # (book_key, outcome_name, odd, stake)
     result: DutchResult
     o2_target_2way: float | None = None  # Min O2 for off-API 2-way hedge (e.g. CircusBet)
+
+
+@dataclass
+class ScanStats:
+    events_total: int = 0
+    events_in_window: int = 0
+    events_with_books: int = 0
+    candidates_evaluated: int = 0
+    best_trj_seen: float = 0.0
 
 
 def _book_name(key: str) -> str:
@@ -215,7 +224,11 @@ def _extract_event_candidates(
     now_utc: datetime,
     min_lead_minutes: int,
     max_hours: int,
+    stats: ScanStats | None = None,
+    fallback_out: list[CandidateBet] | None = None,
 ) -> list[CandidateBet]:
+    if stats is not None:
+        stats.events_total += 1
     commence_raw = event.get("commence_time")
     if not commence_raw:
         return []
@@ -224,6 +237,9 @@ def _extract_event_candidates(
         return []
     if commence_utc > now_utc + timedelta(hours=max_hours):
         return []
+
+    if stats is not None:
+        stats.events_in_window += 1
 
     home = str(event.get("home_team", "")).strip()
     away = str(event.get("away_team", "")).strip()
@@ -235,8 +251,9 @@ def _extract_event_candidates(
         return []
 
     # Collect per-market quotes:
-    # For h2h: key = ("h2h", None) -> {book_key: {outcome_name: price}}
-    # For totals: key = ("totals", point_float) -> {book_key: {"Over": price, "Under": price}}
+    # For h2h:     key = ("h2h", None)        -> {book_key: {outcome_name: price}}
+    # For totals:  key = ("totals", pt_float) -> {book_key: {"Over": price, "Under": price}}
+    # For spreads: key = ("spreads", home_pt) -> {book_key: {"Home (+X.5)": price, "Away (-X.5)": price}}
     market_books: dict[tuple[str, float | None], dict[str, dict[str, float]]] = {}
 
     for bm in bookmakers:
@@ -282,8 +299,35 @@ def _extract_event_candidates(
                 for pt_f, pair in by_point.items():
                     if len(pair) == 2:
                         market_books.setdefault(("totals", pt_f), {})[bkey] = pair
+            elif mkey == "spreads":
+                # Keep only strict complementary .5 pairs (home_pt == -away_pt)
+                home_quotes: dict[float, float] = {}
+                away_quotes: dict[float, float] = {}
+                for oc in outcomes:
+                    name = str(oc.get("name", "")).strip()
+                    pt = oc.get("point")
+                    try:
+                        price = float(oc.get("price"))
+                        pt_f = float(pt)
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 1.0 or abs(pt_f - round(pt_f)) < 1e-6:
+                        continue
+                    if name == home:
+                        home_quotes[pt_f] = price
+                    elif name == away:
+                        away_quotes[pt_f] = price
+                for h_pt, h_price in home_quotes.items():
+                    a_pt = round(-h_pt, 2)
+                    if a_pt in away_quotes:
+                        pair = {
+                            f"{home} ({h_pt:+g})": h_price,
+                            f"{away} ({a_pt:+g})": away_quotes[a_pt],
+                        }
+                        market_books.setdefault(("spreads", h_pt), {})[bkey] = pair
 
     candidates: list[CandidateBet] = []
+    event_had_valid_books = False
 
     for (mkey, pt_val), books_map in market_books.items():
         if len(books_map) < 2:
@@ -315,6 +359,8 @@ def _extract_event_candidates(
 
             if not allowed_hedges:
                 continue
+
+            event_had_valid_books = True
 
             for oc1 in outcome_names:
                 o1 = b_prices[oc1]
@@ -354,8 +400,11 @@ def _extract_event_candidates(
                 except ValueError:
                     continue
 
-                if res.trj_pct < min_trj:
-                    continue
+                if stats is not None:
+                    stats.candidates_evaluated += 1
+                    if res.trj_pct > stats.best_trj_seen:
+                        stats.best_trj_seen = res.trj_pct
+
                 if max_capital > 0.0 and res.total_capital_required > max_capital:
                     continue
                 if mode != "qualify" and res.guaranteed_profit <= 0.0:
@@ -369,6 +418,9 @@ def _extract_event_candidates(
                 if mkey == "totals" and pt_val is not None:
                     market_type = "totals_2way"
                     market_desc = f"Total {pt_val:g} (Plus/Moins)"
+                elif mkey == "spreads" and pt_val is not None:
+                    market_type = "spreads_2way"
+                    market_desc = f"Handicap {pt_val:+g} (2 issues)"
                 elif n_outcomes == 2:
                     market_type = "h2h_2way"
                     market_desc = "Vainqueur (2 issues)"
@@ -378,26 +430,53 @@ def _extract_event_candidates(
 
                 o2_thresh = _compute_off_api_o2_threshold(mode, stake, o1, tau)
 
-                candidates.append(
-                    CandidateBet(
-                        sport_key=sport_key,
-                        event_id=event_id,
-                        match_label=match_label,
-                        commence_utc=commence_utc,
-                        market_type=market_type,
-                        market_desc=market_desc,
-                        bonus_book=b_book,
-                        bonus_outcome=oc1,
-                        hedge_legs=hedge_legs,
-                        result=res,
-                        o2_target_2way=o2_thresh,
-                    )
+                cand = CandidateBet(
+                    sport_key=sport_key,
+                    event_id=event_id,
+                    match_label=match_label,
+                    commence_utc=commence_utc,
+                    market_type=market_type,
+                    market_desc=market_desc,
+                    bonus_book=b_book,
+                    bonus_outcome=oc1,
+                    hedge_legs=hedge_legs,
+                    result=res,
+                    o2_target_2way=o2_thresh,
                 )
+
+                if res.trj_pct >= min_trj:
+                    candidates.append(cand)
+                elif fallback_out is not None:
+                    fallback_out.append(cand)
+
+    if event_had_valid_books and stats is not None:
+        stats.events_with_books += 1
 
     return candidates
 
 
-def rank_candidates(
+def _dedupe_top(cands: list[CandidateBet], limit: int) -> list[CandidateBet]:
+    cands.sort(
+        key=lambda c: (
+            c.result.guaranteed_profit,
+            c.result.trj_pct,
+            -c.result.total_capital_required,
+        ),
+        reverse=True,
+    )
+    deduped: list[CandidateBet] = []
+    seen_events: set[str] = set()
+    for cand in cands:
+        if cand.event_id in seen_events:
+            continue
+        seen_events.add(cand.event_id)
+        deduped.append(cand)
+        if len(deduped) >= limit:
+            break
+    return deduped
+
+
+def scan_candidates(
     events_by_sport: dict[str, list[dict[str, Any]]],
     mode: str = "cash",
     stake: float = 100.0,
@@ -411,17 +490,21 @@ def rank_candidates(
     round_step: float = 0.01,
     now_utc: datetime | None = None,
     min_lead_minutes: int = 20,
-    max_hours: int = 72,
+    max_hours: int = 120,
     top_n: int = 5,
-) -> list[CandidateBet]:
-    """Filtre et classe les meilleurs paris par gain net garanti decroissant (1 meilleur pari/match)."""
+    fallback_n: int = 3,
+) -> tuple[list[CandidateBet], list[CandidateBet], ScanStats]:
+    """Retourne (candidates >= min_trj, fallback_top_n sous min_trj, stats)."""
     ref_now = now_utc or datetime.now(timezone.utc)
     if min_odds is None:
         min_odds = 1.70 if mode == "qualify" else 3.50
     if max_odds is None:
         max_odds = 2.50 if mode == "qualify" else 6.50
 
+    stats = ScanStats()
     all_cands: list[CandidateBet] = []
+    all_fallback: list[CandidateBet] = []
+
     for sport_key, events in events_by_sport.items():
         for ev in events:
             all_cands.extend(
@@ -441,31 +524,50 @@ def rank_candidates(
                     now_utc=ref_now,
                     min_lead_minutes=min_lead_minutes,
                     max_hours=max_hours,
+                    stats=stats,
+                    fallback_out=all_fallback,
                 )
             )
 
-    # Sort primarily by guaranteed net profit DESC, then TRJ DESC, then lower capital ASC
-    all_cands.sort(
-        key=lambda c: (
-            c.result.guaranteed_profit,
-            c.result.trj_pct,
-            -c.result.total_capital_required,
-        ),
-        reverse=True,
+    return _dedupe_top(all_cands, top_n), _dedupe_top(all_fallback, fallback_n), stats
+
+
+def rank_candidates(
+    events_by_sport: dict[str, list[dict[str, Any]]],
+    mode: str = "cash",
+    stake: float = 100.0,
+    bonus_book: str = "winamax_fr",
+    hedge_book: str = "any_fr",
+    min_odds: float | None = None,
+    max_odds: float | None = None,
+    max_capital: float = 600.0,
+    min_trj: float = 93.0,
+    tau: float = 0.70,
+    round_step: float = 0.01,
+    now_utc: datetime | None = None,
+    min_lead_minutes: int = 20,
+    max_hours: int = 120,
+    top_n: int = 5,
+) -> list[CandidateBet]:
+    """Filtre et classe les meilleurs paris par gain net garanti decroissant (1 meilleur pari/match)."""
+    cands, _, _ = scan_candidates(
+        events_by_sport=events_by_sport,
+        mode=mode,
+        stake=stake,
+        bonus_book=bonus_book,
+        hedge_book=hedge_book,
+        min_odds=min_odds,
+        max_odds=max_odds,
+        max_capital=max_capital,
+        min_trj=min_trj,
+        tau=tau,
+        round_step=round_step,
+        now_utc=now_utc,
+        min_lead_minutes=min_lead_minutes,
+        max_hours=max_hours,
+        top_n=top_n,
     )
-
-    # Keep at most 1 best opportunity per match to diversify the Top N list
-    deduped: list[CandidateBet] = []
-    seen_events: set[str] = set()
-    for cand in all_cands:
-        if cand.event_id in seen_events:
-            continue
-        seen_events.add(cand.event_id)
-        deduped.append(cand)
-        if len(deduped) >= top_n:
-            break
-
-    return deduped
+    return cands
 
 
 def fetch_odds_for_sport(
@@ -504,6 +606,28 @@ def fetch_odds_for_sport(
         raise RuntimeError(f"Erreur reseau sur {sport_key} : {exc}") from exc
 
 
+def _format_candidate_block(idx: int, c: CandidateBet, hedge_book: str, tag: str = "") -> list[str]:
+    dt_paris = c.commence_utc.astimezone(PARIS_TZ).strftime("%d/%m %H:%M")
+    r = c.result
+    prefix = f"#{idx}{tag}"
+    block = [
+        f"{prefix} | +{r.guaranteed_profit:.2f} EUR GARANTI | TRJ {r.trj_pct:.2f}% | Cap {r.total_capital_required:.0f} EUR",
+        f"  {_sport_name(c.sport_key)} | {c.match_label} ({dt_paris})",
+        f"  Marche : {c.market_desc}",
+        f"  -> BONUS ({_book_name(c.bonus_book)}) : {r.stake1:.2f} EUR sur {c.bonus_outcome} @ {r.odds1:.2f}",
+    ]
+    for h_book, h_oc, h_odd, h_stake in c.hedge_legs:
+        block.append(
+            f"  -> COUV ({_book_name(h_book)}) : {h_stake:.2f} EUR sur {h_oc} @ {h_odd:.2f}"
+        )
+    if c.o2_target_2way is not None and hedge_book == "any_fr":
+        block.append(
+            f"  (Info hors-API ex. CircusBet en 2 issues : viser O2 >= {c.o2_target_2way:.2f})"
+        )
+    block.append("")
+    return block
+
+
 def format_telegram_report(
     candidates: list[CandidateBet],
     mode: str,
@@ -513,6 +637,9 @@ def format_telegram_report(
     sports_scanned: list[str],
     requests_remaining: str | None = None,
     errors: list[str] | None = None,
+    stats: ScanStats | None = None,
+    fallback_candidates: list[CandidateBet] | None = None,
+    min_trj: float | None = None,
 ) -> str:
     mode_labels = {
         "cash": "Mode 1 (1er pari CASH)",
@@ -527,34 +654,30 @@ def format_telegram_report(
     lines: list[str] = [
         f"[SCANNER MATCHED BETTING ANJ] {now_paris} Paris",
         f"Config : {mode_labels.get(mode, mode)} | {stake:.0f} EUR | Bonus={b_lbl} -> Couv={h_lbl}",
-        f"Ligues scannees ({len(sports_scanned)}) : {', '.join(_sport_name(s) for s in sports_scanned)}",
-        "",
+        f"Ligues ({len(sports_scanned)}) : {', '.join(_sport_name(s) for s in sports_scanned)}",
     ]
+    if stats is not None:
+        best_str = f"{stats.best_trj_seen:.2f}%" if stats.best_trj_seen > 0 else "N/A"
+        lines.append(
+            f"Scan : {stats.events_in_window} matchs en fenetre ({stats.events_with_books} avec cotes FR, "
+            f"{stats.candidates_evaluated} combos) | Meilleur TRJ : {best_str}"
+        )
+    lines.append("")
 
-    if not candidates:
-        lines.append("Aucun pari ne passe les filtres (TRJ / cotes / capital) sur les prochaines heures.")
-        lines.append("Conseil : relancer 2-3h avant les gros matchs ou abaisser legerement min_trj.")
-    else:
+    if candidates:
         for idx, c in enumerate(candidates, start=1):
-            dt_paris = c.commence_utc.astimezone(PARIS_TZ).strftime("%d/%m %H:%M")
-            r = c.result
-            lines.append(
-                f"#{idx} | +{r.guaranteed_profit:.2f} EUR GARANTI | TRJ {r.trj_pct:.2f}% | Cap {r.total_capital_required:.0f} EUR"
-            )
-            lines.append(f"  {_sport_name(c.sport_key)} | {c.match_label} ({dt_paris})")
-            lines.append(f"  Marche : {c.market_desc}")
-            lines.append(
-                f"  -> BONUS ({_book_name(c.bonus_book)}) : {r.stake1:.2f} EUR sur {c.bonus_outcome} @ {r.odds1:.2f}"
-            )
-            for h_book, h_oc, h_odd, h_stake in c.hedge_legs:
-                lines.append(
-                    f"  -> COUV ({_book_name(h_book)}) : {h_stake:.2f} EUR sur {h_oc} @ {h_odd:.2f}"
-                )
-            if c.o2_target_2way is not None and hedge_book == "any_fr":
-                lines.append(
-                    f"  (Info hors-API ex. CircusBet en 2 issues : viser O2 >= {c.o2_target_2way:.2f})"
-                )
-            lines.append("")
+            lines.extend(_format_candidate_block(idx, c, hedge_book))
+    elif fallback_candidates:
+        seuil = f"{min_trj:.1f}%" if min_trj is not None else "seuil"
+        lines.append(
+            f"Aucun pari >= {seuil} TRJ pour l'instant. Top {len(fallback_candidates)} du moment (sous seuil) :"
+        )
+        lines.append("")
+        for idx, c in enumerate(fallback_candidates, start=1):
+            lines.extend(_format_candidate_block(idx, c, hedge_book, tag=" [SOUS SEUIL]"))
+    else:
+        lines.append("Aucun pari eligible trouve sur cette fenetre (cotes / capital / bookmakers).")
+        lines.append("Conseil : relancer 2-3h avant les gros matchs ou elargir max_hours / max_capital.")
 
     if errors:
         lines.append(f"Notes API : {'; '.join(errors[:2])}")
@@ -602,13 +725,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--sports", default="top_fr", help="Preset (top_fr, football, two_way, all) ou liste CSV.")
     p.add_argument("--include-totals", action="store_true", help="Scanner aussi Plus/Moins (+1 credit/sport).")
+    p.add_argument("--include-spreads", action="store_true", help="Scanner aussi Handicaps .5 NBA/Foot (+1 credit/sport).")
     p.add_argument("--min-odds", type=float, default=None)
     p.add_argument("--max-odds", type=float, default=None)
     p.add_argument("--max-capital", type=float, default=600.0)
-    p.add_argument("--min-trj", type=float, default=93.5)
+    p.add_argument("--min-trj", type=float, default=93.0)
     p.add_argument("--tau", type=float, default=0.70)
     p.add_argument("--round", dest="round_step", type=float, default=0.01)
-    p.add_argument("--max-hours", type=int, default=72, help="Fenetre horaire max (defaut: 72h).")
+    p.add_argument("--max-hours", type=int, default=120, help="Fenetre horaire max (defaut: 120h = 5 jours).")
     p.add_argument("--top-n", type=int, default=5)
     p.add_argument("--dry-run", action="store_true", help="Afficher dans le terminal sans envoyer Telegram.")
     return p
@@ -626,7 +750,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     sports = resolve_sports(args.sports)
-    markets = "h2h,totals" if args.include_totals else "h2h"
+    market_list = ["h2h"]
+    if args.include_totals:
+        market_list.append("totals")
+    if args.include_spreads:
+        market_list.append("spreads")
+    markets = ",".join(market_list)
 
     events_by_sport: dict[str, list[dict[str, Any]]] = {}
     errors: list[str] = []
@@ -641,7 +770,7 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             errors.append(str(exc))
 
-    candidates = rank_candidates(
+    candidates, fallback_candidates, stats = scan_candidates(
         events_by_sport=events_by_sport,
         mode=args.mode,
         stake=args.stake,
@@ -666,6 +795,9 @@ def main(argv: list[str] | None = None) -> int:
         sports_scanned=sports,
         requests_remaining=requests_remaining,
         errors=errors or None,
+        stats=stats,
+        fallback_candidates=fallback_candidates,
+        min_trj=args.min_trj,
     )
     print(report)
 
@@ -692,3 +824,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

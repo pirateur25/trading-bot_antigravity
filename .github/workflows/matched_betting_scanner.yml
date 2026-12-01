@@ -57,20 +57,25 @@ on:
         required: false
         default: false
         type: boolean
+      include_spreads:
+        description: "Scanner aussi Handicaps .5 NBA/Foot (+1 credit/sport)"
+        required: false
+        default: false
+        type: boolean
       max_capital:
         description: "Plafond de capital total immobilise en EUR (defaut: 600)"
         required: true
         default: "600"
         type: string
       min_trj:
-        description: "TRJ minimum inter-bookmakers en % (defaut: 93.5)"
+        description: "TRJ minimum inter-bookmakers en % (defaut: 93.0, affiche top 3 secours si sous seuil)"
         required: true
-        default: "93.5"
+        default: "93.0"
         type: string
       max_hours:
-        description: "Fenetre horaire max avant coup d'envoi en heures (defaut: 72)"
+        description: "Fenetre horaire max avant coup d'envoi en heures (defaut: 120 = 5 jours)"
         required: true
-        default: "72"
+        default: "120"
         type: string
 
 permissions:
@@ -97,9 +102,12 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          TOTALS_FLAG=""
+          EXTRA_FLAGS=""
           if [ "${{ inputs.include_totals }}" = "true" ]; then
-            TOTALS_FLAG="--include-totals"
+            EXTRA_FLAGS="$EXTRA_FLAGS --include-totals"
+          fi
+          if [ "${{ inputs.include_spreads }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --include-spreads"
           fi
           python3 tools/matched_betting_scanner.py \
             --mode "${{ inputs.mode }}" \
@@ -110,4 +118,5 @@ jobs:
             --max-capital "${{ inputs.max_capital }}" \
             --min-trj "${{ inputs.min_trj }}" \
             --max-hours "${{ inputs.max_hours }}" \
-            $TOTALS_FLAG
+            $EXTRA_FLAGS
+

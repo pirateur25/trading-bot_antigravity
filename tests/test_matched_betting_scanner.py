@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from tools.matched_betting_scanner import (
     format_telegram_report,
     rank_candidates,
+    scan_candidates,
 )
 
 
@@ -233,3 +234,101 @@ def test_format_telegram_report_clean_and_bounded() -> None:
     assert "Golden State Warriors vs Utah Jazz" in msg
     assert "493 req." in msg
     assert len(msg) <= 4000
+
+
+def test_v11_spreads_half_point_only_and_120h_window() -> None:
+    now = datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc)
+    weekend = (now + timedelta(hours=96)).isoformat().replace("+00:00", "Z")
+    events = {
+        "basketball_nba": [
+            {
+                "id": "nba_spread",
+                "home_team": "New York Knicks",
+                "away_team": "Chicago Bulls",
+                "commence_time": weekend,
+                "bookmakers": [
+                    {
+                        "key": "winamax_fr",
+                        "markets": [
+                            {
+                                "key": "spreads",
+                                "outcomes": [
+                                    # Valid .5 pair
+                                    {"name": "Chicago Bulls", "point": -3.5, "price": 4.80},
+                                    {"name": "New York Knicks", "point": 3.5, "price": 1.18},
+                                    # Integer push line -> must be ignored!
+                                    {"name": "Chicago Bulls", "point": -4.0, "price": 5.20},
+                                    {"name": "New York Knicks", "point": 4.0, "price": 1.25},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "key": "unibet_fr",
+                        "markets": [
+                            {
+                                "key": "spreads",
+                                "outcomes": [
+                                    {"name": "Chicago Bulls", "point": -3.5, "price": 4.40},
+                                    {"name": "New York Knicks", "point": 3.5, "price": 1.23},
+                                    {"name": "Chicago Bulls", "point": -4.0, "price": 4.90},
+                                    {"name": "New York Knicks", "point": 4.0, "price": 1.26},
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ]
+    }
+    # Default max_hours=120 catches weekend (+96h)
+    cands, fallback, stats = scan_candidates(
+        events_by_sport=events,
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="unibet_fr",
+        min_trj=93.0,
+        now_utc=now,
+    )
+    assert len(cands) == 1
+    assert cands[0].market_type == "spreads_2way"
+    assert "+3.5" in cands[0].market_desc
+    assert stats.events_in_window == 1
+    assert stats.events_with_books == 1
+    assert stats.best_trj_seen > 97.0
+
+
+def test_v11_fallback_and_stats_when_below_min_trj() -> None:
+    now = datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc)
+    # Require impossible min_trj=99.9 -> 0 candidates, but fallback top 3 populated!
+    cands, fallback, stats = scan_candidates(
+        events_by_sport=_sample_events(now),
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="any_fr",
+        min_trj=99.9,
+        now_utc=now,
+    )
+    assert cands == []
+    assert len(fallback) == 2
+    assert stats.events_in_window == 2
+    assert stats.best_trj_seen > 99.0
+
+    msg = format_telegram_report(
+        candidates=cands,
+        fallback_candidates=fallback,
+        stats=stats,
+        min_trj=99.9,
+        mode="cash",
+        stake=100.0,
+        bonus_book="winamax_fr",
+        hedge_book="any_fr",
+        sports_scanned=["basketball_nba", "soccer_epl"],
+        requests_remaining="486",
+    )
+    assert "Meilleur TRJ :" in msg
+    assert "[SOUS SEUIL]" in msg
+    assert "Golden State Warriors vs Utah Jazz" in msg
+
