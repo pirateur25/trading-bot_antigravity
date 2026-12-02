@@ -1,18 +1,5 @@
 {
-  "active_positions": {
-    "AVAXUSDT": {
-      "entry_price": 6.467,
-      "poi": 6.47395,
-      "side": "long",
-      "size": 346.9
-    },
-    "BTCUSDT": {
-      "entry_price": 59790.6,
-      "poi": 59850.5,
-      "side": "long",
-      "size": 0.0375
-    }
-  },
+  "active_positions": {},
   "challenge_passed": false,
   "cloudfront_warned": false,
   "cur_utc_day": "2026-12-02",
@@ -36,7 +23,7 @@
     "2026-11-29": -0.6963023453777714,
     "2026-11-30": -0.47827804859422035,
     "2026-12-01": -1.2428017925789208,
-    "2026-12-02": -0.4579451049850286
+    "2026-12-02": -0.8261870251967229
   },
   "day_start_balance": 10420.734110084302,
   "days_traded": [
@@ -64,20 +51,20 @@
   "dry_run_positions": {},
   "hwm_balance": 10973.881233280345,
   "initial_balance": 10000.0,
-  "last_wallet_balance": 10278.774658021623,
+  "last_wallet_balance": 10349.774428458288,
   "symbols": {
     "AVAXUSDT": {
-      "active_sl_price": 6.3596847825,
-      "active_tp_price": 7.114223655000001,
-      "peak_px": 6.546463040416667,
+      "active_sl_price": 0.0,
+      "active_tp_price": 0.0,
+      "peak_px": 0.0,
       "pending_poi": 6.47395
     },
     "BTCUSDT": {
-      "active_sl_price": 58794.138674999995,
-      "active_tp_price": 65769.71445,
+      "active_sl_price": 0.0,
+      "active_tp_price": 0.0,
       "last_sl_poi": 59229.5,
       "last_sl_ts": 1795977104.2209094,
-      "peak_px": 60663.08818115917,
+      "peak_px": 0.0,
       "pending_poi": 59850.5
     },
     "ETHUSDT": {
