@@ -42,7 +42,7 @@
     "2026-11-29": -0.6963023453777714,
     "2026-11-30": -0.47827804859422035,
     "2026-12-01": -1.2428017925789208,
-    "2026-12-02": -0.08861258606480987
+    "2026-12-02": 0.9173961739110564
   },
   "day_start_balance": 10420.734110084302,
   "days_traded": [
@@ -70,12 +70,12 @@
   "dry_run_positions": {},
   "hwm_balance": 10973.881233280345,
   "initial_balance": 10000.0,
-  "last_wallet_balance": 10204.37244336673,
+  "last_wallet_balance": 10204.678300130498,
   "symbols": {
     "AVAXUSDT": {
       "active_sl_price": 6.3596847825,
       "active_tp_price": 7.114223655000001,
-      "peak_px": 6.499039787333333,
+      "peak_px": 6.546463040416667,
       "pending_poi": 6.47395
     },
     "BTCUSDT": {
@@ -83,13 +83,13 @@
       "active_tp_price": 65769.71445,
       "last_sl_poi": 59229.5,
       "last_sl_ts": 1795977104.2209094,
-      "peak_px": 59874.08190942134,
+      "peak_px": 60663.08818115917,
       "pending_poi": 59850.5
     },
     "ETHUSDT": {
-      "active_sl_price": 1636.2666666666667,
-      "active_tp_price": 1830.4,
-      "peak_px": 1674.9111395361667,
+      "active_sl_price": 1664.26,
+      "active_tp_price": 1830.6860000000001,
+      "peak_px": 1693.7006821681668,
       "pending_poi": 1663.55
     },
     "INJUSDT": {
