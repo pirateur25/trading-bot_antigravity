@@ -2,19 +2,22 @@
   "consecutive_failures": 0,
   "day14_notified": false,
   "first_run_utc": "2026-12-04T17:01:02Z",
-  "hl_snapshots_count": 1,
-  "last_errors": [],
-  "last_run_utc": "2026-12-04T17:01:02Z",
-  "max_gap_hours": 0.0,
+  "hl_snapshots_count": 2,
+  "last_errors": [
+    "BYBIT_DELIST_ERR: HTTP GET https://api.bybit.com/v5/announcements/index?locale=en-US&type=delistings&limit=20 failed after 3 attempts: HTTP Error 403: Forbidden"
+  ],
+  "last_run_utc": "2026-12-05T23:38:30Z",
+  "max_gap_hours": 30.624,
   "niche_totals": {
     "CRYPTO_DAO_GOV": 1,
-    "CRYPTO_SUPPLY_SHOCK": 35,
-    "US_SPECIAL_SITUATION": 28
+    "CRYPTO_SUPPLY_SHOCK": 50,
+    "US_SPECIAL_SITUATION": 46
   },
   "phase0_14d_ready": false,
-  "successful_runs": 1,
-  "total_runs": 1,
+  "successful_runs": 2,
+  "total_runs": 2,
   "utc_days_collected": [
-    "2026-12-04"
+    "2026-12-04",
+    "2026-12-05"
   ]
 }
