@@ -1,0 +1,20 @@
+{
+  "consecutive_failures": 0,
+  "day14_notified": false,
+  "first_run_utc": "2026-12-04T17:01:02Z",
+  "hl_snapshots_count": 1,
+  "last_errors": [],
+  "last_run_utc": "2026-12-04T17:01:02Z",
+  "max_gap_hours": 0.0,
+  "niche_totals": {
+    "CRYPTO_DAO_GOV": 1,
+    "CRYPTO_SUPPLY_SHOCK": 35,
+    "US_SPECIAL_SITUATION": 28
+  },
+  "phase0_14d_ready": false,
+  "successful_runs": 1,
+  "total_runs": 1,
+  "utc_days_collected": [
+    "2026-12-04"
+  ]
+}

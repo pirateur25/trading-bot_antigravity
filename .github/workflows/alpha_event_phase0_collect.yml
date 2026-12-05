@@ -1,0 +1,70 @@
+name: Alpha Event Committee — Phase 0 Point-in-Time Collector (0 EUR/mo)
+
+# Pure workflow_dispatch (piloté par cron-job.org toutes les 2h-4h, zéro doublon GitHub schedule).
+# Zéro coût API LLM, zéro dépendance pip install (100% Python stdlib).
+on:
+  workflow_dispatch:
+    inputs:
+      notify_telegram:
+        description: "Envoyer une alerte Telegram uniquement en cas d'erreur ou validation Jour-14"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: alpha-event-phase0-collect
+  cancel-in-progress: false
+
+jobs:
+  collect-pit-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python 3.11 (stdlib only — zero pip install)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify Preregistration SHA-256 Seal
+        run: python -m alpha_event_committee.cli verify-prereg
+
+      - name: Run Point-in-Time Layer 1 Watchers ($0 LLM spend)
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          FLAG=""
+          if [ "${{ inputs.notify_telegram }}" = "true" ]; then
+            FLAG="--notify-telegram"
+          fi
+          python -m alpha_event_committee.cli collect-once \
+            --archive-dir alpha_event_committee/data \
+            --db /tmp/committee_ci.sqlite3 \
+            $FLAG
+
+      - name: Print Phase 0 14-Day Progress
+        run: python -m alpha_event_committee.cli phase0-report --archive-dir alpha_event_committee/data
+
+      - name: Commit Point-in-Time JSONL Archive & Health Ledger
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add alpha_event_committee/data/pit_raw_events.jsonl \
+                  alpha_event_committee/data/pit_hl_snapshots.jsonl \
+                  alpha_event_committee/data/collector_health.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(phase0): append PiT events & HL 48h OI snapshot [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "No new archive changes to commit."
+          fi
+

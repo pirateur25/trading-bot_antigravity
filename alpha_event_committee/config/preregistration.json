@@ -1,0 +1,220 @@
+{
+  "project": "alpha_event_committee",
+  "version": "0.1.1",
+  "created_utc": "2026-12-04T13:30:00Z",
+  "jurisdiction": "FR_EU",
+  "non_negotiables": {
+    "emergency_fund_eur_untouchable": 1800.0,
+    "initial_dedicated_capital_usd": 1000.0,
+    "micro_live_capital_usd": 500.0,
+    "monthly_llm_budget_cap_usd": 8.0,
+    "monthly_total_budget_cap_usd": 15.0,
+    "default_execution_mode": "SHADOW",
+    "max_variants_tested_k": 5
+  },
+  "excluded_hard_kills": [
+    "CME_INTRADAY_FUTURES",
+    "PROP_FIRM_FUTURES",
+    "HL_WHALE_NAIVE_S07",
+    "SOLANA_BASE_MEMECOIN_S3",
+    "SEC_FORM4_INSIDER_P3",
+    "SEC_FORM8K_GENERIC_S1",
+    "MACRO_CPI_NFP_SNIPING",
+    "FOREX_COMMODITIES_MACRO_LLM",
+    "PREDICTION_MARKETS_FR_BLOCKED",
+    "SPORTS_BETTING_ANJ_HIP4",
+    "LLM_OHLCV_PRICE_ACTION",
+    "SEC_ODDLOT_S9_DEDUP"
+  ],
+  "niches": {
+    "US_SPECIAL_SITUATION": {
+      "enabled": true,
+      "broker": "IBKR_IRELAND_CASH",
+      "execution_target": "SEMI_AUTO_TELEGRAM_UNTIL_5K",
+      "allowed_forms": [
+        "SC TO-T",
+        "DEFM14A",
+        "PREM14A",
+        "S-4",
+        "424B3",
+        "10-12B",
+        "SC 13D"
+      ],
+      "exclude_s9_oddlot": true,
+      "mcap_min_usd": 30000000.0,
+      "mcap_max_usd": 1500000000.0,
+      "adv20_min_usd": 250000.0,
+      "max_spread_pct": 0.006,
+      "min_ma_annualized_spread_pct": 0.12,
+      "cost_rt_base_pct": 0.0068,
+      "hurdle_net_2x_pct": 0.015,
+      "min_ticket_usd": 200.0,
+      "max_position_pct": 0.25,
+      "max_positions_per_sector": 2,
+      "settlement_days_t": 1,
+      "long_only": true,
+      "unaffected_stress_multiplier": 1.2
+    },
+    "CRYPTO_EVENT": {
+      "enabled": true,
+      "broker": "HYPERLIQUID_ISOLATED_SUBACCOUNT",
+      "fallback_broker": "OKX_EUROPE_MICA",
+      "min_vol24_usd": 2000000.0,
+      "min_oi_usd": 1000000.0,
+      "min_team_cliff_float_pct": 0.03,
+      "short_veto_funding_hourly_lt": -0.0001,
+      "short_veto_oi_jump_48h_gt": 0.4,
+      "cost_rt_maker_base_pct": 0.0013,
+      "cost_rt_taker_base_pct": 0.0029,
+      "hurdle_net_2x_pct": 0.01,
+      "max_position_pct": 0.2,
+      "max_effective_leverage": 1.5,
+      "max_stop_loss_capital_pct": 0.02,
+      "max_positions_per_subsector": 2,
+      "max_net_directional_pct": 0.4
+    }
+  },
+  "primary_source_allowlist": {
+    "US_SPECIAL_SITUATION": [
+      "sec.gov",
+      "www.sec.gov",
+      "data.sec.gov",
+      "efts.sec.gov"
+    ],
+    "CRYPTO_DAO_GOV": [
+      "snapshot.org",
+      "hub.snapshot.org",
+      "tally.xyz",
+      "www.tally.xyz",
+      "api.tally.xyz"
+    ],
+    "CRYPTO_SUPPLY_SHOCK": [
+      "binance.com",
+      "www.binance.com",
+      "okx.com",
+      "www.okx.com",
+      "kraken.com",
+      "www.kraken.com",
+      "bybit.com",
+      "www.bybit.com",
+      "announcements.bybit.com",
+      "hyperliquid.xyz",
+      "app.hyperliquid.xyz",
+      "api.hyperliquid.xyz",
+      "defillama.com",
+      "api.llama.fi"
+    ]
+  },
+  "base_rates": {
+    "CASH_MERGER": {
+      "p_ref": 0.89,
+      "sample_size": 835,
+      "source": "Verdad Research (2000-2020)"
+    },
+    "RIGHTS_OFFERING": {
+      "p_ref": 0.65,
+      "sample_size": 100,
+      "source": "Prior exploratoire special situations"
+    },
+    "SPINOFF": {
+      "p_ref": 0.6,
+      "sample_size": 150,
+      "source": "CBS Spin-off anomaly prior"
+    },
+    "ACTIVIST_13D": {
+      "p_ref": 0.55,
+      "sample_size": 200,
+      "source": "Schedule 13D prior conservateur"
+    },
+    "FEE_SWITCH": {
+      "p_ref": 0.844,
+      "sample_size": 500,
+      "source": "Snapshot adoption base rate"
+    },
+    "BUYBACK_BURN": {
+      "p_ref": 0.844,
+      "sample_size": 500,
+      "source": "Snapshot adoption base rate"
+    },
+    "TEAM_CLIFF_UNLOCK": {
+      "p_ref": 0.65,
+      "sample_size": 200,
+      "source": "Keyrock 16k unlocks prior (filtered)"
+    },
+    "CEX_CAUTION": {
+      "p_ref": 0.7,
+      "sample_size": 97,
+      "source": "NewCoinListings exploratory prior (filtered)"
+    }
+  },
+  "committee": {
+    "citation_min_match_ratio": 0.95,
+    "epistemic_veto_max_diff": 0.15,
+    "shrinkage_lambda_cap_under_100": 0.7,
+    "shrinkage_lambda_cap_over_100": 0.9,
+    "shrinkage_denom_offset": 50,
+    "shrinkage_full_n": 100,
+    "kelly_fraction": 0.25,
+    "prob_min": 0.01,
+    "prob_max": 0.99
+  },
+  "watchdog": {
+    "daily_dd_freeze_pct": -0.03,
+    "weekly_dd_shadow_pct": -0.06,
+    "cumulative_dd_killswitch_pct": -0.12,
+    "freeze_hours": 24
+  },
+  "arena": {
+    "hedge_eta": 0.5,
+    "gepa_min_resolutions": 50,
+    "adamast_min_error_occurrences": 10,
+    "promotion": {
+      "min_n_paired": 50,
+      "min_bss": 0.05,
+      "max_dm_pvalue": 0.05,
+      "max_ece": 0.06,
+      "max_hallucinations": 0
+    },
+    "demotion": {
+      "rolling_window": 30,
+      "min_bss": 0.0,
+      "max_ece": 0.1,
+      "min_citation_rate": 0.98
+    },
+    "hard_kill": {
+      "min_n": 40,
+      "max_bss_kill": -0.02,
+      "max_consecutive_gepa_rollbacks": 2,
+      "max_hallucination_rate": 0.01,
+      "max_counterfactual_invariance": 0.15
+    }
+  },
+  "phase_gates": {
+    "phase_1_replay": {
+      "min_n": 40,
+      "counterfactual_ratio": 0.2,
+      "min_bss_go": 0.05,
+      "min_counterfactual_sensitivity": 0.85,
+      "max_k_variants": 5
+    },
+    "phase_2_shadow": {
+      "min_n_resolutions": 80,
+      "min_n_ev_trades": 25,
+      "min_bss_go": 0.08,
+      "max_bss_kill": 0.03,
+      "max_ece_go": 0.06,
+      "min_sharpe_net_2x_go": 1.0,
+      "min_dsr_go": 0.85,
+      "max_dd_go": 0.08,
+      "max_dd_kill": 0.12
+    },
+    "phase_3a_microlive": {
+      "min_trades": 20,
+      "min_days": 60,
+      "max_slippage_ratio_go": 1.5,
+      "max_monthly_cost_usd": 8.0,
+      "max_dd_go": 0.08
+    }
+  }
+}
+
