@@ -286,7 +286,7 @@ def test_v3_veto_rouge_and_blofin_batch_oneway_trigger() -> None:
     assert p["positionSide"] == "net"
     assert p["orderType"] == "post_only"
     assert p["price"] == "99999.5"
-    cli.place_batch_orders([p])
+    cli.place_batch_orders([p, dict(p)])
     cli.amend_batch_orders([{"instId": "BTC-USDT", "orderId": "ord_1", "newPrice": "99999.6"}])
     cli.place_catastrophic_trigger_sl(inst_id="BTC-USDT", side="sell", contracts=5.0, trigger_price=88000.0)
 
@@ -326,6 +326,10 @@ def test_catastrophic_server_sl_budget_and_maker_chasing() -> None:
                     {"instId": "ETH-USDT", "state": "live", "contractValue": "0.01", "minSize": "1", "lotSize": "1", "tickSize": "0.1", "maxLeverage": "100"},
                 ],
             }).encode("utf-8")
+        if url.endswith("/api/v1/trade/order"):
+            payload = json.loads(body.decode("utf-8")) if body else {}
+            oid = "o_inc" if payload.get("instId") == "BTC-USDT" else "o_red"
+            return json.dumps({"code": "0", "data": [{"orderId": oid}]}).encode("utf-8")
         if "batch-orders" in url and "amend" not in url and "cancel" not in url:
             return json.dumps({"code": "0", "data": [{"orderId": "o_inc"}, {"orderId": "o_red"}]}).encode("utf-8")
         if "orders-pending" in url:
@@ -359,7 +363,7 @@ def test_catastrophic_server_sl_budget_and_maker_chasing() -> None:
     assert summary["cancelled"] == 2
     assert summary["market_fallbacks"] == 1
     assert any("amend-batch-orders" in u for u in called_urls)
-    assert any("cancel-batch-orders" in u for u in called_urls)
+    assert any("cancel-order" in u for u in called_urls)
     assert any(u.endswith("/api/v1/trade/order") for u in called_urls)
 
 
@@ -469,7 +473,7 @@ def test_blofin_fresh_nonce_on_retry_usdt_equity_and_partial_batch() -> None:
     assert bal.equity == pytest.approx(10000.0)
     assert len(nonces) == 2 and nonces[0] != nonces[1]
 
-    res = cli.place_batch_orders([{"instId": "BTC-USDT"}, {"instId": "ETH-USDT"}])
+    res = cli.place_batch_orders([{"instId": "BTC-USDT"}, {"instId": "BTC-USDT"}])
     assert len(res) == 2 and res[0]["orderId"] == "ok_1" and res[1]["code"] == "150004"
 
 

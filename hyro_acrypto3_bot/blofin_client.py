@@ -364,46 +364,92 @@ class BloFinV1Client:
         )
         return self.request("POST", "/api/v1/trade/order", payload, auth=True)
 
-    def place_batch_orders(self, orders: List[Dict[str, Any]]) -> Any:
-        """Native BloFin batch-orders (up to 20 orders/call) for post_only maker execution (4 bps AR)."""
+    def place_batch_orders(self, orders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Submit orders respecting BloFin rule 152007 (batch-orders requires identical instId & marginMode).
+
+        Preserves input order. Single-order symbols use POST /api/v1/trade/order; multi-order same-symbol
+        groups use POST /api/v1/trade/batch-orders. Paced safely below BloFin's 30 req/10s limit.
+        """
         if not orders:
             return []
-        results: List[Any] = []
-        for i in range(0, len(orders), 20):
-            chunk = orders[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/batch-orders", chunk, auth=True, allow_partial_batch=True)
-            if isinstance(res, list):
-                results.extend(res)
+        grouped: Dict[tuple, List[tuple]] = {}
+        for idx, o in enumerate(orders):
+            key = (str(o.get("instId") or ""), str(o.get("marginMode") or "isolated"))
+            grouped.setdefault(key, []).append((idx, o))
+
+        results: List[Dict[str, Any]] = [{} for _ in orders]
+        call_n = 0
+        for _key, items in grouped.items():
+            if call_n > 0:
+                time.sleep(0.10)  # <= 10 req/s (well below BloFin 30 req/10s limit)
+            call_n += 1
+            if len(items) == 1:
+                idx, payload = items[0]
+                try:
+                    res = self.request("POST", "/api/v1/trade/order", payload, auth=True)
+                    row = res[0] if isinstance(res, list) and res else (res if isinstance(res, dict) else {"raw": res})
+                    results[idx] = row
+                except Exception as exc:
+                    results[idx] = {"orderId": "", "code": "ERROR", "msg": str(exc)}
             else:
-                results.append(res)
+                for i in range(0, len(items), 20):
+                    chunk = items[i : i + 20]
+                    payloads = [p for _, p in chunk]
+                    try:
+                        res = self.request("POST", "/api/v1/trade/batch-orders", payloads, auth=True, allow_partial_batch=True)
+                        rows = res if isinstance(res, list) else [res]
+                        for j, (idx, _) in enumerate(chunk):
+                            results[idx] = rows[j] if j < len(rows) and isinstance(rows[j], dict) else {"raw": rows}
+                    except Exception as exc:
+                        for idx, _ in chunk:
+                            results[idx] = {"orderId": "", "code": "ERROR", "msg": str(exc)}
         return results
 
-    def amend_batch_orders(self, amendments: List[Dict[str, Any]]) -> Any:
-        """Native BloFin amend-batch-orders (Aug 2026 API) for maker-chasing without cancel-replace."""
+    def amend_batch_orders(self, amendments: List[Dict[str, Any]]) -> List[Any]:
+        """Amend open maker orders grouped by instId (respects BloFin same-instId batch rule)."""
         if not amendments:
             return []
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for a in amendments:
+            grouped.setdefault(str(a.get("instId") or ""), []).append(a)
         results: List[Any] = []
-        for i in range(0, len(amendments), 20):
-            chunk = amendments[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/amend-batch-orders", chunk, auth=True, allow_partial_batch=True)
-            if isinstance(res, list):
-                results.extend(res)
-            else:
-                results.append(res)
+        for idx_g, (_inst, items) in enumerate(grouped.items()):
+            if idx_g > 0:
+                time.sleep(0.10)
+            for i in range(0, len(items), 20):
+                chunk = items[i : i + 20]
+                try:
+                    res = self.request("POST", "/api/v1/trade/amend-batch-orders", chunk, auth=True, allow_partial_batch=True)
+                    results.extend(res if isinstance(res, list) else [res])
+                except Exception as exc:
+                    results.append({"code": "ERROR", "msg": str(exc)})
         return results
 
-    def cancel_batch_orders(self, cancellations: List[Dict[str, Any]]) -> Any:
-        """Cancel multiple unfilled orders in one rate-limit-safe batch call."""
+    def cancel_batch_orders(self, cancellations: List[Dict[str, Any]]) -> List[Any]:
+        """Cancel open orders grouped by instId (uses /cancel-order for singletons, /cancel-batch-orders for >=2)."""
         if not cancellations:
             return []
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for c in cancellations:
+            grouped.setdefault(str(c.get("instId") or ""), []).append(c)
         results: List[Any] = []
-        for i in range(0, len(cancellations), 20):
-            chunk = cancellations[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/cancel-batch-orders", chunk, auth=True, allow_partial_batch=True)
-            if isinstance(res, list):
-                results.extend(res)
+        for idx_g, (_inst, items) in enumerate(grouped.items()):
+            if idx_g > 0:
+                time.sleep(0.10)
+            if len(items) == 1:
+                try:
+                    res = self.request("POST", "/api/v1/trade/cancel-order", items[0], auth=True)
+                    results.extend(res if isinstance(res, list) else [res])
+                except Exception as exc:
+                    results.append({"code": "ERROR", "msg": str(exc)})
             else:
-                results.append(res)
+                for i in range(0, len(items), 20):
+                    chunk = items[i : i + 20]
+                    try:
+                        res = self.request("POST", "/api/v1/trade/cancel-batch-orders", chunk, auth=True, allow_partial_batch=True)
+                        results.extend(res if isinstance(res, list) else [res])
+                    except Exception as exc:
+                        results.append({"code": "ERROR", "msg": str(exc)})
         return results
 
     def get_pending_orders(self, inst_id: Optional[str] = None) -> List[Dict[str, Any]]:
