@@ -1,0 +1,121 @@
+name: HyroTrader A_Crypto3_H4 Top-20 (BloFin Demo / Funded — 0 EUR/mo)
+
+# Pure workflow_dispatch (piloté par cron-job.org : M15 watchdog + H4 rebalance).
+# Utilise BloFin API v1 (non géobloqué US sur GitHub Actions) + données publiques Hyperliquid.
+on:
+  workflow_dispatch:
+    inputs:
+      cycle:
+        description: "Cycle à exécuter (watchdog = M15 sécurité | h4 = rééquilibrage Top-20)"
+        required: true
+        default: "watchdog"
+        type: choice
+        options:
+          - watchdog
+          - h4
+      preset:
+        description: "Preset audité Rapports 43 & 65 (v3 Truncated-Browne / CPPI recommandé)"
+        required: true
+        default: "CFG_V3_2STEP_P1"
+        type: choice
+        options:
+          - CFG_V3_2STEP_P1
+          - CFG_V3_2STEP_P2
+          - CFG_V3_1STEP
+          - CFG_V3_FUNDED_2STEP_CPPI
+          - CFG_V3_FUNDED_2STEP_CPPI_15
+          - CFG_2B_OPTIMAL_2STEP_P1
+          - CFG_2B_OPTIMAL_2STEP_P2
+          - CFG_3B_SUR_2STEP_P1
+          - CFG_3B_SUR_2STEP_P2
+          - CFG_2A_OPTIMAL_1STEP
+          - CFG_3A_SUR_1STEP
+          - CFG_4A_FUNDED_2STEP_14
+          - CFG_4A_FUNDED_2STEP_16
+          - CFG_4B_FUNDED_1STEP_13
+      execution_mode:
+        description: "post_only (BloFin 4 bps AR maker) ou market"
+        required: false
+        default: "post_only"
+        type: choice
+        options:
+          - post_only
+          - market
+      env:
+        description: "demo = Free Trial / Challenge HyroTrader | mainnet = Compte financé"
+        required: true
+        default: "demo"
+        type: choice
+        options:
+          - demo
+          - mainnet
+      initial_balance:
+        description: "Balance initiale du compte (USDT, ex: 10000)"
+        required: true
+        default: "10000"
+        type: string
+      dry_run:
+        description: "Simulation live sans envoi d'ordres (true pour tester sans clés BloFin)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hyro-acrypto3-blofin
+  cancel-in-progress: false
+
+jobs:
+  run-hyro-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python 3.11 + NumPy
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install NumPy (lightweight)
+        run: pip install --quiet numpy
+
+      - name: Execute HyroTrader A_Crypto3_H4 Top-20
+        env:
+          BLOFIN_API_KEY: ${{ secrets.BLOFIN_API_KEY }}
+          BLOFIN_API_SECRET: ${{ secrets.BLOFIN_API_SECRET }}
+          BLOFIN_PASSPHRASE: ${{ secrets.BLOFIN_PASSPHRASE }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+          python -m hyro_acrypto3_bot.run_bot \
+            --cycle "${{ inputs.cycle }}" \
+            --preset "${{ inputs.preset }}" \
+            --env "${{ inputs.env }}" \
+            --execution-mode "${{ inputs.execution_mode }}" \
+            --initial-balance "${{ inputs.initial_balance }}" \
+            --state-path hyro_acrypto3_bot/data/state_hyro_acrypto3.json \
+            --notify-telegram \
+            $DRY_FLAG
+
+      - name: Save Bot State
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hyro_acrypto3_bot/data/state_hyro_acrypto3.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(hyro-acrypto3): update state (${{ inputs.cycle }}) [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+

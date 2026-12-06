@@ -1,0 +1,438 @@
+"""Pure-stdlib BloFin API v1 Client (Demo Free Trial & Mainnet) + Dry-Run Simulator.
+
+Zero external HTTP dependencies (urllib.request). Exact HMAC-SHA256 + Base64 signing
+compatible with `demo-trading-openapi.blofin.com` (HyroTrader Free Trial / Challenges)
+and `openapi.blofin.com` (Funded accounts).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import math
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional
+
+from hyro_acrypto3_bot.config import BLOFIN_ENDPOINTS
+
+UA_BLOFIN = "Antigravity-HyroACrypto3/1.0"
+
+
+def round_step(val: float, step: float, mode: str = "floor") -> float:
+    if step <= 0:
+        return float(val)
+    ratio = val / step
+    if mode == "floor":
+        n = math.floor(ratio + 1e-9)
+    elif mode == "ceil":
+        n = math.ceil(ratio - 1e-9)
+    else:
+        n = round(ratio)
+    decimals = max(0, int(round(-math.log10(step)))) if step < 1.0 else 0
+    return round(n * step, decimals)
+
+
+@dataclass(frozen=True)
+class InstrumentSpec:
+    inst_id: str
+    contract_val: float
+    min_size: float
+    lot_size: float
+    tick_size: float
+    max_leverage: float
+
+
+@dataclass(frozen=True)
+class AccountBalance:
+    equity: float
+    wallet_balance: float
+    available_balance: float
+
+
+@dataclass(frozen=True)
+class OpenPosition:
+    inst_id: str
+    side: str          # "long" | "short"
+    side_int: int      # +1 | -1
+    contracts: float
+    coin_size: float
+    entry_price: float
+    mark_price: float
+    notional_usd: float
+    unrealized_pnl: float
+
+
+TransportFn = Callable[[str, str, Dict[str, str], Optional[bytes], int], bytes]
+
+
+def _default_transport(
+    method: str,
+    url: str,
+    headers: Dict[str, str],
+    body: Optional[bytes],
+    timeout: int,
+) -> bytes:
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+class BloFinV1Client:
+    """Native BloFin API v1 client for HyroTrader Demo & Mainnet."""
+
+    def __init__(
+        self,
+        api_key: str = "",
+        api_secret: str = "",
+        passphrase: str = "",
+        *,
+        env: str = "demo",
+        timeout: int = 20,
+        transport: Optional[TransportFn] = None,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.api_secret = (api_secret or "").strip()
+        self.passphrase = (passphrase or "").strip()
+        self.env = env
+        self.base_url = BLOFIN_ENDPOINTS.get(env, BLOFIN_ENDPOINTS["demo"])
+        self.timeout = timeout
+        self._transport = transport or _default_transport
+        self._instruments_cache: Dict[str, InstrumentSpec] = {}
+
+    def sign(self, request_path: str, method: str, ts_str: str, nonce: str, body_str: str = "") -> str:
+        prehash = f"{request_path}{method.upper()}{ts_str}{nonce}{body_str}"
+        mac_hex = hmac.new(self.api_secret.encode("utf-8"), prehash.encode("utf-8"), hashlib.sha256).hexdigest()
+        return base64.b64encode(mac_hex.encode("utf-8")).decode("utf-8")
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        params: Optional[Any] = None,
+        *,
+        auth: bool = True,
+    ) -> Any:
+        method_u = method.upper()
+        if method_u == "GET":
+            p_dict = params if isinstance(params, dict) else {}
+            q = urllib.parse.urlencode(sorted(p_dict.items())) if p_dict else ""
+            req_path = f"{path}?{q}" if q else path
+            body_str = ""
+            body_bytes = None
+        else:
+            req_path = path
+            body_str = json.dumps(params, separators=(",", ":")) if params is not None and params != {} else ""
+            body_bytes = body_str.encode("utf-8") if body_str else None
+
+        url = f"{self.base_url}{req_path}"
+        ts_str = str(int(time.time() * 1000))
+        nonce = str(uuid.uuid4())
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": UA_BLOFIN,
+            "Accept": "application/json",
+        }
+        if auth:
+            if not (self.api_key and self.api_secret and self.passphrase):
+                raise RuntimeError("Missing BLOFIN_API_KEY / BLOFIN_API_SECRET / BLOFIN_PASSPHRASE.")
+            headers.update({
+                "ACCESS-KEY": self.api_key,
+                "ACCESS-SIGN": self.sign(req_path, method_u, ts_str, nonce, body_str),
+                "ACCESS-TIMESTAMP": ts_str,
+                "ACCESS-NONCE": nonce,
+                "ACCESS-PASSPHRASE": self.passphrase,
+            })
+
+        last_err: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                raw = self._transport(method_u, url, headers, body_bytes, self.timeout)
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                code = str(parsed.get("code", "0"))
+                if code != "0":
+                    raise RuntimeError(f"BloFin API error ({path}, code={code}): {parsed.get('msg')}")
+                return parsed.get("data", [])
+            except Exception as exc:
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(0.6 * (attempt + 1))
+        raise RuntimeError(f"BloFin request {method_u} {path} failed: {last_err}")
+
+    def get_all_swap_instruments(self, force_refresh: bool = False) -> Dict[str, InstrumentSpec]:
+        if self._instruments_cache and not force_refresh:
+            return dict(self._instruments_cache)
+        rows = self.request("GET", "/api/v1/market/instruments", {"instType": "SWAP"}, auth=False)
+        out: Dict[str, InstrumentSpec] = {}
+        for it in (rows if isinstance(rows, list) else []):
+            inst_id = str(it.get("instId") or "").strip()
+            if not inst_id or str(it.get("state") or "live").lower() != "live":
+                continue
+            out[inst_id] = InstrumentSpec(
+                inst_id=inst_id,
+                contract_val=float(it.get("contractValue") or 1.0),
+                min_size=float(it.get("minSize") or 1.0),
+                lot_size=float(it.get("lotSize") or 1.0),
+                tick_size=float(it.get("tickSize") or 0.01),
+                max_leverage=float(it.get("maxLeverage") or 20.0),
+            )
+        self._instruments_cache = out
+        return dict(out)
+
+    def get_account_balance(self) -> AccountBalance:
+        res = self.request("GET", "/api/v1/account/balance", {"accountType": "futures"}, auth=True)
+        if isinstance(res, list) and res:
+            res = res[0]
+        equity = float(res.get("totalEquity") or 0.0)
+        wallet = equity
+        avail = equity
+        for d in res.get("details", []) or []:
+            if d.get("currency") == "USDT":
+                wallet = float(d.get("balance") or d.get("equity") or equity)
+                avail = float(d.get("available") or wallet)
+                if equity <= 0:
+                    equity = float(d.get("equity") or wallet)
+                break
+        return AccountBalance(equity=equity, wallet_balance=wallet, available_balance=avail)
+
+    def get_positions(self) -> List[OpenPosition]:
+        specs = self.get_all_swap_instruments()
+        rows = self.request("GET", "/api/v1/account/positions", {}, auth=True)
+        out: List[OpenPosition] = []
+        for p in (rows if isinstance(rows, list) else []):
+            pos_sz = float(p.get("positions") or 0.0)
+            if abs(pos_sz) <= 0:
+                continue
+            inst_id = str(p.get("instId") or "").strip()
+            spec = specs.get(inst_id, InstrumentSpec(inst_id, 1.0, 1.0, 1.0, 0.01, 20.0))
+            side_int = 1 if (pos_sz > 0 or str(p.get("positionSide", "")).lower() == "long") else -1
+            contracts = abs(pos_sz)
+            coin_sz = contracts * spec.contract_val
+            entry_px = float(p.get("averagePrice") or 0.0)
+            mark_px = float(p.get("markPrice") or entry_px or 0.0)
+            out.append(OpenPosition(
+                inst_id=inst_id,
+                side="long" if side_int == 1 else "short",
+                side_int=side_int,
+                contracts=contracts,
+                coin_size=coin_sz,
+                entry_price=entry_px,
+                mark_price=mark_px,
+                notional_usd=round(coin_sz * mark_px, 4),
+                unrealized_pnl=float(p.get("unrealizedPnl") or 0.0),
+            ))
+        return out
+
+    def ensure_one_way_mode(self) -> bool:
+        """Enforce BloFin One-way Mode (positionSide='net'). Critical: BloFin ignores reduceOnly in Hedge Mode."""
+        try:
+            self.request("POST", "/api/v1/account/set-position-mode", {"positionMode": "net_mode"}, auth=True)
+            return True
+        except Exception:
+            return False
+
+    def ensure_leverage(self, inst_id: str, leverage: int = 10) -> None:
+        specs = self.get_all_swap_instruments() if self._instruments_cache else {}
+        spec = specs.get(inst_id)
+        eff_lev = int(min(leverage, spec.max_leverage)) if spec else int(leverage)
+        eff_lev = max(1, eff_lev)
+        try:
+            self.request(
+                "POST",
+                "/api/v1/account/set-leverage",
+                {"instId": inst_id, "leverage": str(eff_lev), "marginMode": "isolated"},
+                auth=True,
+            )
+        except Exception:
+            pass
+
+    def get_orderbook_top(self, inst_id: str, size: int = 5) -> Dict[str, float]:
+        """Fetch top-of-book bid/ask (books5) for post_only maker pricing."""
+        rows = self.request("GET", "/api/v1/market/books", {"instId": inst_id, "size": str(size)}, auth=False)
+        row = rows[0] if isinstance(rows, list) and rows else (rows if isinstance(rows, dict) else {})
+        bids = row.get("bids") or []
+        asks = row.get("asks") or []
+        best_bid = float(bids[0][0]) if bids and bids[0] else 0.0
+        best_ask = float(asks[0][0]) if asks and asks[0] else 0.0
+        mid = 0.5 * (best_bid + best_ask) if (best_bid > 0 and best_ask > 0) else max(best_bid, best_ask)
+        return {"best_bid": best_bid, "best_ask": best_ask, "mid": mid}
+
+    def compute_contracts(self, inst_id: str, target_delta_usd: float, mark_px: float) -> float:
+        """Convert USD delta into BloFin integer/lot-aligned contract count."""
+        specs = self.get_all_swap_instruments()
+        spec = specs.get(inst_id)
+        if spec is None or mark_px <= 0:
+            return 0.0
+        coin_qty = abs(target_delta_usd) / mark_px
+        contracts = round_step(coin_qty / spec.contract_val, spec.lot_size, "floor")
+        if contracts < spec.min_size:
+            return 0.0
+        return contracts
+
+    def build_order_payload(
+        self,
+        *,
+        inst_id: str,
+        side: str,          # "buy" | "sell"
+        contracts: float,
+        order_type: str = "market",
+        price: Optional[float] = None,
+        reduce_only: bool = False,
+        client_order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "instId": inst_id,
+            "marginMode": "isolated",
+            "positionSide": "net",
+            "side": side.lower(),
+            "orderType": order_type.lower(),
+            "size": str(contracts),
+        }
+        if order_type.lower() in {"limit", "post_only", "ioc"} and price and price > 0:
+            spec = self.get_all_swap_instruments().get(inst_id)
+            tick = spec.tick_size if spec else 0.01
+            mode = "floor" if side.lower() == "buy" else "ceil"
+            payload["price"] = str(round_step(price, tick, mode if order_type.lower() == "post_only" else "nearest"))
+        if reduce_only:
+            payload["reduceOnly"] = "true"
+        if client_order_id:
+            payload["clientOrderId"] = client_order_id
+        return payload
+
+    def place_order(
+        self,
+        *,
+        inst_id: str,
+        side: str,          # "buy" | "sell"
+        contracts: float,
+        order_type: str = "market",
+        price: Optional[float] = None,
+        reduce_only: bool = False,
+    ) -> Any:
+        payload = self.build_order_payload(
+            inst_id=inst_id,
+            side=side,
+            contracts=contracts,
+            order_type=order_type,
+            price=price,
+            reduce_only=reduce_only,
+        )
+        return self.request("POST", "/api/v1/trade/order", payload, auth=True)
+
+    def place_batch_orders(self, orders: List[Dict[str, Any]]) -> Any:
+        """Native BloFin batch-orders (up to 20 orders/call) for post_only maker execution (4 bps AR)."""
+        if not orders:
+            return []
+        results: List[Any] = []
+        for i in range(0, len(orders), 20):
+            chunk = orders[i : i + 20]
+            res = self.request("POST", "/api/v1/trade/batch-orders", chunk, auth=True)
+            if isinstance(res, list):
+                results.extend(res)
+            else:
+                results.append(res)
+        return results
+
+    def amend_batch_orders(self, amendments: List[Dict[str, Any]]) -> Any:
+        """Native BloFin amend-batch-orders (Aug 2026 API) for maker-chasing without cancel-replace."""
+        if not amendments:
+            return []
+        results: List[Any] = []
+        for i in range(0, len(amendments), 20):
+            chunk = amendments[i : i + 20]
+            res = self.request("POST", "/api/v1/trade/amend-batch-orders", chunk, auth=True)
+            if isinstance(res, list):
+                results.extend(res)
+            else:
+                results.append(res)
+        return results
+
+    def cancel_batch_orders(self, cancellations: List[Dict[str, Any]]) -> Any:
+        """Cancel multiple unfilled orders in one rate-limit-safe batch call."""
+        if not cancellations:
+            return []
+        results: List[Any] = []
+        for i in range(0, len(cancellations), 20):
+            chunk = cancellations[i : i + 20]
+            res = self.request("POST", "/api/v1/trade/cancel-batch-orders", chunk, auth=True)
+            if isinstance(res, list):
+                results.extend(res)
+            else:
+                results.append(res)
+        return results
+
+    def place_catastrophic_trigger_sl(
+        self,
+        *,
+        inst_id: str,
+        side: str,          # closing side: "sell" for long, "buy" for short
+        contracts: float,
+        trigger_price: float,
+    ) -> Any:
+        """Server-side catastrophic trigger stop-loss (survives client/network downtime)."""
+        spec = self.get_all_swap_instruments().get(inst_id)
+        tick = spec.tick_size if spec else 0.01
+        trig_str = str(round_step(trigger_price, tick, "nearest"))
+        payload = {
+            "instId": inst_id,
+            "marginMode": "isolated",
+            "positionSide": "net",
+            "side": side.lower(),
+            "orderType": "trigger",
+            "triggerPrice": trig_str,
+            "triggerPriceType": "mark",
+            "orderPrice": "-1",  # Market execution upon catastrophic trigger
+            "size": str(contracts),
+            "reduceOnly": "true",
+        }
+        return self.request("POST", "/api/v1/trade/order-algo", payload, auth=True)
+
+    def flatten_all_positions(self) -> List[Dict[str, Any]]:
+        """Emergency M15 Watchdog flatten: close every open position at market reduceOnly."""
+        results: List[Dict[str, Any]] = []
+        for pos in self.get_positions():
+            opp_side = "sell" if pos.side_int == 1 else "buy"
+            try:
+                res = self.place_order(
+                    inst_id=pos.inst_id,
+                    side=opp_side,
+                    contracts=pos.contracts,
+                    order_type="market",
+                    reduce_only=True,
+                )
+                results.append({"inst_id": pos.inst_id, "closed_contracts": pos.contracts, "ok": True, "res": res})
+            except Exception as exc:
+                results.append({"inst_id": pos.inst_id, "closed_contracts": pos.contracts, "ok": False, "error": str(exc)})
+        return results
+
+    def trim_all_positions(self, keep_fraction: float = 0.50) -> List[Dict[str, Any]]:
+        """Soft-Trim M15 Watchdog: reduce every open position by (1 - keep_fraction) reduceOnly."""
+        specs = self.get_all_swap_instruments()
+        results: List[Dict[str, Any]] = []
+        for pos in self.get_positions():
+            spec = specs.get(pos.inst_id)
+            lot = spec.lot_size if spec else 1.0
+            min_sz = spec.min_size if spec else 1.0
+            trim_ct = round_step(pos.contracts * (1.0 - keep_fraction), lot, "floor")
+            if trim_ct < min_sz:
+                continue
+            opp_side = "sell" if pos.side_int == 1 else "buy"
+            try:
+                res = self.place_order(
+                    inst_id=pos.inst_id,
+                    side=opp_side,
+                    contracts=trim_ct,
+                    order_type="market",
+                    reduce_only=True,
+                )
+                results.append({"inst_id": pos.inst_id, "trimmed_contracts": trim_ct, "ok": True, "res": res})
+            except Exception as exc:
+                results.append({"inst_id": pos.inst_id, "trimmed_contracts": trim_ct, "ok": False, "error": str(exc)})
+        return results
+
