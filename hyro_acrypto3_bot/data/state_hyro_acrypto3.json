@@ -1,5 +1,5 @@
 {
-  "challenge_started": false,
+  "challenge_started": true,
   "counted_profit_rel": 0.0,
   "current_utc_day": "2026-12-06",
   "day_locked": false,
@@ -9,7 +9,7 @@
   "initial_balance_usd": 10000.0,
   "last_action": "H4_REBALANCE",
   "last_equity_usd": 10000.0056,
-  "last_run_utc": "2026-12-06T17:32:01Z",
+  "last_run_utc": "2026-12-06T18:00:22Z",
   "payout_locked": false,
   "preset": "CFG_V3_2STEP_P1",
   "qualifying_days": 0,
