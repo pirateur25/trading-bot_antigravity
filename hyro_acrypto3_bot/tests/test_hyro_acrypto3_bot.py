@@ -14,6 +14,7 @@ from hyro_acrypto3_bot.config import PRESETS, hl_coin_to_blofin_inst, leverage_f
 from hyro_acrypto3_bot.prop_risk import (
     apply_rebalance_buffer,
     build_endgame_btc_microtrade,
+    compute_catastrophic_sl_plan,
     compute_target_vol,
     evaluate_m15_watchdog,
     evaluate_veto_rouge,
@@ -22,6 +23,13 @@ from hyro_acrypto3_bot.prop_risk import (
     should_run_endgame_microtrade,
 )
 from hyro_acrypto3_bot.signal_engine import compute_acrypto3_unit_weights
+from hyro_acrypto3_bot.ws_watchdog import (
+    WSWatchdogEngine,
+    build_ws_login_payload,
+    build_ws_subscribe_payload,
+    parse_ws_account_equity,
+    parse_ws_positions_gross,
+)
 
 
 def test_presets_and_symbol_mapping() -> None:
@@ -287,5 +295,144 @@ def test_v3_veto_rouge_and_blofin_batch_oneway_trigger() -> None:
     assert any("batch-orders" in u for u in paths)
     assert any("amend-batch-orders" in u for u in paths)
     assert any("order-algo" in u for u in paths)
+
+
+def test_catastrophic_server_sl_budget_and_maker_chasing() -> None:
+    pf = PRESETS["CFG_V3_FUNDED_2STEP_CPPI"]  # D_day = 5% -> 78% budget = 3.90%
+    weights = {"BTC": 0.25, "ETH": 0.25, "SOL": -0.20, "AAVE": -0.15, "LINK": 0.15}
+    marks = {"BTC": 90000.0, "ETH": 3000.0, "SOL": 180.0, "AAVE": 200.0, "LINK": 18.0}
+    vols = {"BTC": 0.03, "ETH": 0.04, "SOL": 0.06, "AAVE": 0.05, "LINK": 0.05}
+
+    plan = compute_catastrophic_sl_plan(weights, mark_prices=marks, daily_vols=vols, preset=pf)
+    assert plan["budget_dd_pct"] == 3.9
+    assert plan["worst_simultaneous_loss_pct"] <= 3.95
+    assert len(plan["legs"]) == 5
+    btc_leg = next(x for x in plan["legs"] if x["coin"] == "BTC")
+    sol_leg = next(x for x in plan["legs"] if x["coin"] == "SOL")
+    assert btc_leg["side"] == "sell" and btc_leg["trigger_price"] < marks["BTC"]
+    assert sol_leg["side"] == "buy" and sol_leg["trigger_price"] > marks["SOL"]
+
+    # Test execute_post_only_with_chasing: round 1 amends, timeout cancels risk-increasing & market-fallbacks reduce_only
+    called_urls = []
+    pending_calls = {"n": 0}
+
+    def chase_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        called_urls.append(url)
+        if "instruments" in url:
+            return json.dumps({
+                "code": "0",
+                "data": [
+                    {"instId": "BTC-USDT", "state": "live", "contractValue": "0.001", "minSize": "1", "lotSize": "1", "tickSize": "0.1", "maxLeverage": "100"},
+                    {"instId": "ETH-USDT", "state": "live", "contractValue": "0.01", "minSize": "1", "lotSize": "1", "tickSize": "0.1", "maxLeverage": "100"},
+                ],
+            }).encode("utf-8")
+        if "batch-orders" in url and "amend" not in url and "cancel" not in url:
+            return json.dumps({"code": "0", "data": [{"orderId": "o_inc"}, {"orderId": "o_red"}]}).encode("utf-8")
+        if "orders-pending" in url:
+            pending_calls["n"] += 1
+            return json.dumps({
+                "code": "0",
+                "data": [
+                    {"orderId": "o_inc", "instId": "BTC-USDT", "price": "90000.0", "size": "5", "filledSize": "0"},
+                    {"orderId": "o_red", "instId": "ETH-USDT", "price": "3000.0", "size": "10", "filledSize": "0"},
+                ],
+            }).encode("utf-8")
+        if "books" in url:
+            if "BTC" in url:
+                return json.dumps({"code": "0", "data": [{"bids": [["90200.0", "2"]], "asks": [["90201.0", "2"]]}]}).encode("utf-8")
+            return json.dumps({"code": "0", "data": [{"bids": [["2995.0", "2"]], "asks": [["2996.0", "2"]]}]}).encode("utf-8")
+        return json.dumps({"code": "0", "data": [{"ok": True}]}).encode("utf-8")
+
+    cli = BloFinV1Client("k", "s", "p", env="demo", transport=chase_transport)
+    p1 = cli.build_order_payload(inst_id="BTC-USDT", side="buy", contracts=5.0, order_type="post_only", price=90000.0, reduce_only=False)
+    p2 = cli.build_order_payload(inst_id="ETH-USDT", side="sell", contracts=10.0, order_type="post_only", price=3000.0, reduce_only=True)
+    summary = cli.execute_post_only_with_chasing(
+        [
+            {"inst_id": "BTC-USDT", "side": "buy", "reduce_only": False, "init_price": 90000.0, "contracts": 5.0, "payload": p1},
+            {"inst_id": "ETH-USDT", "side": "sell", "reduce_only": True, "init_price": 3000.0, "contracts": 10.0, "payload": p2},
+        ],
+        chase_interval_s=0.01,
+        max_chase_s=0.02,
+    )
+    assert summary["submitted"] == 2
+    assert summary["amended_rounds"] >= 1
+    assert summary["cancelled"] == 2
+    assert summary["market_fallbacks"] == 1
+    assert any("amend-batch-orders" in u for u in called_urls)
+    assert any("cancel-batch-orders" in u for u in called_urls)
+    assert any(u.endswith("/api/v1/trade/order") for u in called_urls)
+
+
+def test_ws_watchdog_engine_realtime_triggers(tmp_path) -> None:
+    calls = []
+
+    def ws_rest_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        calls.append((method, url))
+        if "instruments" in url:
+            return json.dumps({
+                "code": "0",
+                "data": [{"instId": "BTC-USDT", "state": "live", "contractValue": "0.001", "minSize": "1", "lotSize": "1", "tickSize": "0.1", "maxLeverage": "100"}],
+            }).encode("utf-8")
+        if "account/positions" in url:
+            return json.dumps({
+                "code": "0",
+                "data": [{"instId": "BTC-USDT", "positions": "50", "averagePrice": "90000", "markPrice": "88000", "unrealizedPnl": "-100"}],
+            }).encode("utf-8")
+        return json.dumps({"code": "0", "data": []}).encode("utf-8")
+
+    cli = BloFinV1Client("api_k", "api_s", "pass", env="demo", transport=ws_rest_transport)
+
+    # Login & subscribe payload formatting
+    login_msg = build_ws_login_payload(cli, ts_ms="1700000000000", nonce="n1")
+    assert login_msg["op"] == "login" and login_msg["args"][0]["apiKey"] == "api_k"
+    sub_msg = build_ws_subscribe_payload()
+    assert len(sub_msg["args"]) == 2
+
+    # Parsing account equity & live gross leverage from WS push messages
+    eq = parse_ws_account_equity({"arg": {"channel": "account"}, "data": [{"totalEquity": "9650.5"}]})
+    assert eq == pytest.approx(9650.5)
+    specs = {"BTC-USDT": InstrumentSpec("BTC-USDT", 0.001, 1.0, 1.0, 0.1, 100.0)}
+    gross = parse_ws_positions_gross(
+        {"arg": {"channel": "positions"}, "data": [{"instId": "BTC-USDT", "positions": "210", "markPrice": "90000"}]},
+        specs,
+        10000.0,
+    )
+    # 210 * 0.001 * 90000 = $18,900 -> 1.89x E_0
+    assert gross == pytest.approx(1.89)
+
+    # Engine executes HARD_FLATTEN_LOCK_DAY immediately when daily loss <= -68% D_day (-3.40%)
+    st_file = tmp_path / "ws_state.json"
+    eng = WSWatchdogEngine(
+        client=cli,
+        preset=PRESETS["CFG_V3_2STEP_P1"],
+        state_path=st_file,
+        initial_balance_usd=10000.0,
+        dry_run=False,
+        min_action_interval_s=0.0,
+    )
+    t_now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+    ev_ok = eng.handle_tick(equity_usd=9950.0, gross_leverage=0.80, now_utc=t_now)
+    assert ev_ok["action"] == "OK" and ev_ok["executed"] is False
+
+    ev_soft = eng.handle_tick(equity_usd=9750.0, gross_leverage=0.80, now_utc=t_now)
+    assert ev_soft["action"] == "SOFT_TRIM_50PCT" and ev_soft["executed"] is True
+
+    ev_hard = eng.handle_tick(equity_usd=9650.0, gross_leverage=0.40, now_utc=t_now)
+    assert ev_hard["action"] == "HARD_FLATTEN_LOCK_DAY" and ev_hard["executed"] is True
+    assert any(u.endswith("/api/v1/trade/order") for _, u in calls)
+
+    # Funded Cycle 1 Express Payout trigger (+0.50%)
+    st_f = tmp_path / "ws_funded_state.json"
+    eng_f = WSWatchdogEngine(
+        client=cli,
+        preset=PRESETS["CFG_V3_FUNDED_2STEP_CPPI"],
+        state_path=st_f,
+        initial_balance_usd=10000.0,
+        dry_run=True,
+        min_action_interval_s=0.0,
+    )
+    ev_pay = eng_f.handle_tick(equity_usd=10055.0, gross_leverage=0.50, now_utc=t_now)
+    assert ev_pay["action"] == "FLATTEN_AND_REQUEST_PAYOUT" and ev_pay["executed"] is True
+
 
 

@@ -31,6 +31,7 @@ from hyro_acrypto3_bot.market_data import fetch_top20_market_panel
 from hyro_acrypto3_bot.prop_risk import (
     apply_rebalance_buffer,
     build_endgame_btc_microtrade,
+    compute_catastrophic_sl_plan,
     compute_target_vol,
     evaluate_m15_watchdog,
     evaluate_veto_rouge,
@@ -101,6 +102,8 @@ def main() -> None:
     parser.add_argument("--initial-balance", type=float, default=10000.0)
     parser.add_argument("--state-path", default=str(DEFAULT_STATE_PATH))
     parser.add_argument("--execution-mode", choices=["post_only", "market"], default="post_only")
+    parser.add_argument("--chase-seconds", type=float, default=120.0, help="Max maker-chasing duration via amend-batch-orders")
+    parser.add_argument("--no-server-sl", action="store_true", help="Disable server-side catastrophic trigger SL placement")
     parser.add_argument("--skip-veto-rouge", action="store_true", help="Bypass initial-launch Veto Rouge check")
     parser.add_argument("--dry-run", action="store_true", help="Compute live signals & orders without sending to BloFin")
     parser.add_argument("--notify-telegram", action="store_true")
@@ -163,9 +166,23 @@ def main() -> None:
     }
 
     if wd.action in {"HARD_FLATTEN_LOCK_DAY", "HARD_FLATTEN_PROFIT_CAP", "FLATTEN_AND_REQUEST_PAYOUT"}:
-        if not args.dry_run and positions:
+        if not args.dry_run:
             client.ensure_one_way_mode()
-            report["orders"] = client.flatten_all_positions()
+            # Cancel open maker & algo orders before emergency market flatten
+            try:
+                pend = client.get_pending_orders()
+                if pend:
+                    client.cancel_batch_orders([{"instId": p["instId"], "orderId": p["orderId"]} for p in pend if p.get("orderId")])
+            except Exception:
+                pass
+            try:
+                algos = client.get_pending_algo_orders("trigger")
+                if algos:
+                    client.cancel_algo_orders([{"instId": a["instId"], "algoId": a["algoId"]} for a in algos if a.get("algoId")])
+            except Exception:
+                pass
+            if positions:
+                report["orders"] = client.flatten_all_positions()
         state["day_locked"] = True
         if wd.lock_until_manual_reset:
             state["payout_locked"] = True
@@ -304,7 +321,7 @@ def main() -> None:
         client.ensure_one_way_mode()
 
     orders_plan: List[Dict[str, Any]] = []
-    batch_payloads: List[Dict[str, Any]] = []
+    batch_meta: List[Dict[str, Any]] = []
     for coin, tw in sorted(final_targets.items()):
         cw = cur_weights.get(coin, 0.0)
         delta_w = tw - cw
@@ -355,12 +372,29 @@ def main() -> None:
         }
         if not args.dry_run:
             client.ensure_leverage(inst_id, leverage=lev)
-            batch_payloads.append(payload)
+            batch_meta.append({
+                "inst_id": inst_id,
+                "side": side,
+                "reduce_only": is_reduce,
+                "init_price": float(limit_px or mark_px),
+                "contracts": contracts,
+                "payload": payload,
+            })
         orders_plan.append(order_rec)
 
-    if not args.dry_run and batch_payloads:
+    chasing_summary: Dict[str, Any] = {}
+    if not args.dry_run and batch_meta:
         try:
-            batch_res = client.place_batch_orders(batch_payloads)
+            if args.execution_mode == "post_only" and not endgame_active:
+                chasing_summary = client.execute_post_only_with_chasing(
+                    batch_meta,
+                    chase_interval_s=15.0,
+                    max_chase_s=max(0.0, float(args.chase_seconds)),
+                    max_adverse_drift_bps=15.0,
+                )
+                batch_res = chasing_summary.get("batch_res", [])
+            else:
+                batch_res = client.place_batch_orders([m["payload"] for m in batch_meta])
             for idx_o, rec in enumerate(orders_plan):
                 rec["status"] = "SUBMITTED_BATCH"
                 if isinstance(batch_res, list) and idx_o < len(batch_res):
@@ -370,6 +404,61 @@ def main() -> None:
             for rec in orders_plan:
                 rec["status"] = "BATCH_ERROR"
                 rec["error"] = str(exc)
+
+    # --- STEP 3: CALIBRATE & SYNC SERVER-SIDE CATASTROPHIC TRIGGER STOP-LOSSES (BloFin order-algo) ---
+    d1_cl = panel["d1_close"]
+    daily_vols: Dict[str, float] = {}
+    for idx_c, c in enumerate(panel["coins"]):
+        col = d1_cl[:, idx_c]
+        valid = col[(col > 0) & (col == col)]
+        if len(valid) >= 21:
+            rets = (valid[1:] / valid[:-1]) - 1.0
+            daily_vols[c] = float(rets[-20:].std(ddof=1))
+        else:
+            daily_vols[c] = 0.04
+
+    sl_plan = compute_catastrophic_sl_plan(
+        final_targets,
+        mark_prices=panel["mark_prices"],
+        daily_vols=daily_vols,
+        preset=preset,
+    )
+    sl_placed: List[Dict[str, Any]] = []
+    if not args.dry_run and not args.no_server_sl:
+        # Cancel stale trigger algos and place fresh ones on actual live positions
+        try:
+            old_algos = client.get_pending_algo_orders("trigger")
+            if old_algos:
+                client.cancel_algo_orders([{"instId": a["instId"], "algoId": a["algoId"]} for a in old_algos if a.get("algoId")])
+        except Exception:
+            pass
+        try:
+            live_pos = client.get_positions()
+            sl_by_inst = {
+                panel["inst_map"].get(leg["coin"], hl_coin_to_blofin_inst(leg["coin"])): leg
+                for leg in sl_plan["legs"]
+            }
+            for pos in live_pos:
+                leg = sl_by_inst.get(pos.inst_id)
+                if leg is None:
+                    # Fallback 10% catastrophic SL for any residual position
+                    trig = pos.mark_price * (0.90 if pos.side_int == 1 else 1.10)
+                    close_side = "sell" if pos.side_int == 1 else "buy"
+                else:
+                    trig = leg["trigger_price"]
+                    close_side = "sell" if pos.side_int == 1 else "buy"
+                try:
+                    res_sl = client.place_catastrophic_trigger_sl(
+                        inst_id=pos.inst_id,
+                        side=close_side,
+                        contracts=pos.contracts,
+                        trigger_price=trig,
+                    )
+                    sl_placed.append({"inst_id": pos.inst_id, "trigger_price": trig, "ok": True, "res": res_sl})
+                except Exception as exc:
+                    sl_placed.append({"inst_id": pos.inst_id, "trigger_price": trig, "ok": False, "error": str(exc)})
+        except Exception:
+            pass
 
     gross_w = round(sum(abs(v) for v in final_targets.values()), 4)
     net_w = round(sum(final_targets.values()), 4)
@@ -387,6 +476,14 @@ def main() -> None:
         "net_exposure": net_w,
         "active_legs": sum(1 for v in final_targets.values() if abs(v) > 0),
         "orders": orders_plan,
+        "chasing_summary": {k: v for k, v in chasing_summary.items() if k != "batch_res"} if chasing_summary else None,
+        "catastrophic_sl_plan": {
+            "budget_dd_pct": sl_plan["budget_dd_pct"],
+            "shock_k": sl_plan["shock_k"],
+            "worst_simultaneous_loss_pct": sl_plan["worst_simultaneous_loss_pct"],
+            "n_legs": len(sl_plan["legs"]),
+            "placed_live": len(sl_placed),
+        },
     })
 
     state["last_action"] = "ENDGAME_MICROTRADE" if endgame_active else "H4_REBALANCE"

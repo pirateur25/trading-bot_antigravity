@@ -186,6 +186,54 @@ def evaluate_veto_rouge(
     }
 
 
+def compute_catastrophic_sl_plan(
+    weights: Dict[str, float],
+    *,
+    mark_prices: Dict[str, float],
+    daily_vols: Dict[str, float],
+    preset: HyroPreset,
+    max_day_dd_budget_frac: float = 0.78,
+    max_sigma_mult: float = 3.5,
+    min_sl_dist: float = 0.025,
+    max_sl_dist: float = 0.15,
+) -> Dict[str, Any]:
+    """Calibrate server-side BloFin catastrophic trigger SLs so a simultaneous -3.5σ shock stays under -78% D_day."""
+    active = {c: float(w) for c, w in weights.items() if abs(w) >= 0.005 and mark_prices.get(c, 0.0) > 0}
+    if not active:
+        return {"budget_dd_pct": round(max_day_dd_budget_frac * preset.d_day * 100.0, 2), "shock_k": 0.0, "worst_simultaneous_loss_pct": 0.0, "legs": []}
+
+    vol_map = {c: max(0.015, min(0.12, float(daily_vols.get(c, 0.04)))) for c in active}
+    weighted_vol = sum(abs(w) * vol_map[c] for c, w in active.items())
+    dd_budget = max_day_dd_budget_frac * preset.d_day
+    k_shock = min(max_sigma_mult, dd_budget / max(1e-6, weighted_vol))
+
+    legs: List[Dict[str, Any]] = []
+    worst_loss = 0.0
+    for c in sorted(active.keys()):
+        w = active[c]
+        px = float(mark_prices[c])
+        dist = max(min_sl_dist, min(max_sl_dist, k_shock * vol_map[c]))
+        trig_px = px * (1.0 - dist) if w > 0 else px * (1.0 + dist)
+        close_side = "sell" if w > 0 else "buy"
+        worst_loss += abs(w) * dist
+        legs.append({
+            "coin": c,
+            "side": close_side,
+            "weight": round(w, 4),
+            "daily_vol": round(vol_map[c], 4),
+            "sl_dist_pct": round(dist * 100.0, 2),
+            "mark_price": round(px, 6),
+            "trigger_price": round(trig_px, 6),
+        })
+
+    return {
+        "budget_dd_pct": round(dd_budget * 100.0, 2),
+        "shock_k": round(k_shock, 3),
+        "worst_simultaneous_loss_pct": round(worst_loss * 100.0, 2),
+        "legs": legs,
+    }
+
+
 def scale_and_cap_weights(
     w_unit: Dict[str, float],
     *,

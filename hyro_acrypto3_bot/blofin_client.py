@@ -367,6 +367,33 @@ class BloFinV1Client:
                 results.append(res)
         return results
 
+    def get_pending_orders(self, inst_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Fetch currently open/unfilled limit/post_only orders."""
+        params: Dict[str, Any] = {}
+        if inst_id:
+            params["instId"] = inst_id
+        rows = self.request("GET", "/api/v1/trade/orders-pending", params, auth=True)
+        return rows if isinstance(rows, list) else []
+
+    def get_pending_algo_orders(self, order_type: str = "trigger") -> List[Dict[str, Any]]:
+        """Fetch active server-side algo/trigger stop-loss orders."""
+        rows = self.request("GET", "/api/v1/trade/orders-algo-pending", {"orderType": order_type}, auth=True)
+        return rows if isinstance(rows, list) else []
+
+    def cancel_algo_orders(self, algos: List[Dict[str, Any]]) -> Any:
+        """Cancel stale server-side trigger orders before refreshing H4 catastrophic SLs."""
+        if not algos:
+            return []
+        results: List[Any] = []
+        for i in range(0, len(algos), 20):
+            chunk = algos[i : i + 20]
+            res = self.request("POST", "/api/v1/trade/cancel-algos", chunk, auth=True)
+            if isinstance(res, list):
+                results.extend(res)
+            else:
+                results.append(res)
+        return results
+
     def place_catastrophic_trigger_sl(
         self,
         *,
@@ -392,6 +419,160 @@ class BloFinV1Client:
             "reduceOnly": "true",
         }
         return self.request("POST", "/api/v1/trade/order-algo", payload, auth=True)
+
+    def execute_post_only_with_chasing(
+        self,
+        orders_meta: List[Dict[str, Any]],
+        *,
+        chase_interval_s: float = 15.0,
+        max_chase_s: float = 120.0,
+        max_adverse_drift_bps: float = 15.0,
+    ) -> Dict[str, Any]:
+        """Execute post_only batch + amend-batch-orders chasing (BloFin 4.0 bps AR maker floor).
+
+        Protocol (PDF p. 13):
+          1. Submit all orders in one native POST /api/v1/trade/batch-orders (`post_only`).
+          2. Every `chase_interval_s` up to `max_chase_s`, inspect pending orders & top-of-book
+             (`books5`) and reprice remaining maker orders in one `amend-batch-orders` call.
+          3. At timeout (`max_chase_s`):
+               - Risk-increasing orders whose market drifted > `max_adverse_drift_bps` -> CANCEL
+                 (do not pay 6 bps taker + adverse selection on an H4/D1 signal).
+               - Risk-reducing orders (`reduce_only=True`) -> CANCEL & fallback to `market` reduceOnly.
+        """
+        if not orders_meta:
+            return {"submitted": 0, "amended_rounds": 0, "cancelled": 0, "market_fallbacks": 0, "batch_res": []}
+
+        payloads = [m["payload"] for m in orders_meta]
+        batch_res = self.place_batch_orders(payloads)
+
+        # Track submitted orderIds mapped to metadata
+        tracked: Dict[str, Dict[str, Any]] = {}
+        if isinstance(batch_res, list):
+            for idx_o, r in enumerate(batch_res):
+                if idx_o < len(orders_meta) and isinstance(r, dict):
+                    oid = str(r.get("orderId") or "").strip()
+                    if oid:
+                        tracked[oid] = {
+                            "inst_id": orders_meta[idx_o]["inst_id"],
+                            "side": orders_meta[idx_o]["side"],
+                            "reduce_only": bool(orders_meta[idx_o]["reduce_only"]),
+                            "init_price": float(orders_meta[idx_o]["init_price"]),
+                            "contracts": float(orders_meta[idx_o]["contracts"]),
+                        }
+
+        amended_rounds = 0
+        cancelled_cnt = 0
+        market_fallback_cnt = 0
+        if not tracked or max_chase_s <= 0:
+            return {
+                "submitted": len(payloads),
+                "amended_rounds": 0,
+                "cancelled": 0,
+                "market_fallbacks": 0,
+                "batch_res": batch_res,
+            }
+
+        specs = self.get_all_swap_instruments()
+        elapsed = 0.0
+        while elapsed < max_chase_s:
+            step = min(chase_interval_s, max_chase_s - elapsed)
+            if step > 0:
+                time.sleep(step)
+            elapsed += step
+
+            pending = self.get_pending_orders()
+            still_open = {
+                str(p.get("orderId")): p
+                for p in pending
+                if str(p.get("orderId") or "") in tracked
+            }
+            if not still_open:
+                break
+
+            if elapsed < max_chase_s:
+                amendments: List[Dict[str, Any]] = []
+                for oid, p_row in still_open.items():
+                    meta = tracked[oid]
+                    inst_id = meta["inst_id"]
+                    try:
+                        ob = self.get_orderbook_top(inst_id, size=5)
+                        target_px = ob["best_bid"] if meta["side"] == "buy" else ob["best_ask"]
+                    except Exception:
+                        continue
+                    if target_px <= 0:
+                        continue
+                    spec = specs.get(inst_id)
+                    tick = spec.tick_size if spec else 0.01
+                    mode = "floor" if meta["side"] == "buy" else "ceil"
+                    new_px_str = str(round_step(target_px, tick, mode))
+                    cur_px_str = str(p_row.get("price") or "")
+                    if new_px_str != cur_px_str:
+                        amendments.append({
+                            "instId": inst_id,
+                            "orderId": oid,
+                            "newPrice": new_px_str,
+                        })
+                if amendments:
+                    try:
+                        self.amend_batch_orders(amendments)
+                        amended_rounds += 1
+                    except Exception:
+                        pass
+            else:
+                # Timeout reached: cancel unfilled risk-increasing orders (or >15 bps runaway),
+                # and convert remaining reduce-only risk reductions to immediate market!
+                cancels: List[Dict[str, Any]] = []
+                reduce_fallbacks: List[Dict[str, Any]] = []
+                for oid, p_row in still_open.items():
+                    meta = tracked[oid]
+                    inst_id = meta["inst_id"]
+                    rem_sz = float(p_row.get("size") or meta["contracts"]) - float(p_row.get("filledSize") or 0.0)
+                    if rem_sz <= 0:
+                        continue
+                    if meta["reduce_only"]:
+                        cancels.append({"instId": inst_id, "orderId": oid})
+                        reduce_fallbacks.append({"inst_id": inst_id, "side": meta["side"], "contracts": rem_sz})
+                    else:
+                        # Check runaway drift vs initial reference price
+                        drift_bps = 0.0
+                        try:
+                            ob = self.get_orderbook_top(inst_id, size=5)
+                            mid = ob["mid"]
+                            if mid > 0 and meta["init_price"] > 0:
+                                signed = (mid - meta["init_price"]) / meta["init_price"]
+                                drift_bps = (signed if meta["side"] == "buy" else -signed) * 10000.0
+                        except Exception:
+                            drift_bps = max_adverse_drift_bps + 1.0
+                        # Cancel any unfilled risk-increasing residual at timeout (especially if runaway >15 bps)
+                        if drift_bps >= max_adverse_drift_bps or True:
+                            cancels.append({"instId": inst_id, "orderId": oid})
+
+                if cancels:
+                    try:
+                        self.cancel_batch_orders(cancels)
+                        cancelled_cnt = len(cancels)
+                    except Exception:
+                        pass
+                for fb in reduce_fallbacks:
+                    try:
+                        self.place_order(
+                            inst_id=fb["inst_id"],
+                            side=fb["side"],
+                            contracts=fb["contracts"],
+                            order_type="market",
+                            reduce_only=True,
+                        )
+                        market_fallback_cnt += 1
+                    except Exception:
+                        pass
+
+        return {
+            "submitted": len(payloads),
+            "amended_rounds": amended_rounds,
+            "cancelled": cancelled_cnt,
+            "market_fallbacks": market_fallback_cnt,
+            "batch_res": batch_res,
+        }
 
     def flatten_all_positions(self) -> List[Dict[str, Any]]:
         """Emergency M15 Watchdog flatten: close every open position at market reduceOnly."""

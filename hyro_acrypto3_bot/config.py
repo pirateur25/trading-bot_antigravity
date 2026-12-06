@@ -20,6 +20,11 @@ BLOFIN_ENDPOINTS: Dict[str, str] = {
     "mainnet": "https://openapi.blofin.com",
 }
 
+BLOFIN_WS_PRIVATE_ENDPOINTS: Dict[str, str] = {
+    "demo": "wss://demo-trading-openapi.blofin.com/ws/private",
+    "mainnet": "wss://openapi.blofin.com/ws/private",
+}
+
 STABLECOINS: FrozenSet[str] = frozenset({"USDC", "USDT", "DAI", "FDUSD", "USDE", "USDH", "PYUSD"})
 
 # Major high-liquidity perpetuals eligible for 15x isolated leverage (keeps funded margin <= 18% < 25% Hyro cap)
