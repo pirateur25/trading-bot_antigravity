@@ -84,6 +84,17 @@ def _default_transport(
         return resp.read()
 
 
+class BloFinAPIError(RuntimeError):
+    """Non-retryable BloFin business-logic API error (e.g. invalid param, insufficient margin)."""
+
+    def __init__(self, path: str, code: str, msg: str, data: Any = None) -> None:
+        self.path = path
+        self.code = code
+        self.msg = msg
+        self.data = data
+        super().__init__(f"BloFin API error ({path}, code={code}): {msg}")
+
+
 class BloFinV1Client:
     """Native BloFin API v1 client for HyroTrader Demo & Mainnet."""
 
@@ -118,6 +129,7 @@ class BloFinV1Client:
         params: Optional[Any] = None,
         *,
         auth: bool = True,
+        allow_partial_batch: bool = False,
     ) -> Any:
         method_u = method.upper()
         if method_u == "GET":
@@ -132,33 +144,57 @@ class BloFinV1Client:
             body_bytes = body_str.encode("utf-8") if body_str else None
 
         url = f"{self.base_url}{req_path}"
-        ts_str = str(int(time.time() * 1000))
-        nonce = str(uuid.uuid4())
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": UA_BLOFIN,
-            "Accept": "application/json",
-        }
-        if auth:
-            if not (self.api_key and self.api_secret and self.passphrase):
-                raise RuntimeError("Missing BLOFIN_API_KEY / BLOFIN_API_SECRET / BLOFIN_PASSPHRASE.")
-            headers.update({
-                "ACCESS-KEY": self.api_key,
-                "ACCESS-SIGN": self.sign(req_path, method_u, ts_str, nonce, body_str),
-                "ACCESS-TIMESTAMP": ts_str,
-                "ACCESS-NONCE": nonce,
-                "ACCESS-PASSPHRASE": self.passphrase,
-            })
+        if auth and not (self.api_key and self.api_secret and self.passphrase):
+            raise RuntimeError("Missing BLOFIN_API_KEY / BLOFIN_API_SECRET / BLOFIN_PASSPHRASE.")
 
         last_err: Optional[Exception] = None
         for attempt in range(3):
+            # CRITICAL: fresh timestamp, nonce & signature on EVERY attempt (prevents code=152407 Repeated nonce!)
+            ts_str = str(int(time.time() * 1000))
+            nonce = str(uuid.uuid4())
+            headers = {
+                "Content-Type": "application/json",
+                "User-Agent": UA_BLOFIN,
+                "Accept": "application/json",
+            }
+            if auth:
+                headers.update({
+                    "ACCESS-KEY": self.api_key,
+                    "ACCESS-SIGN": self.sign(req_path, method_u, ts_str, nonce, body_str),
+                    "ACCESS-TIMESTAMP": ts_str,
+                    "ACCESS-NONCE": nonce,
+                    "ACCESS-PASSPHRASE": self.passphrase,
+                })
             try:
                 raw = self._transport(method_u, url, headers, body_bytes, self.timeout)
                 parsed = json.loads(raw.decode("utf-8", errors="replace"))
                 code = str(parsed.get("code", "0"))
+                data = parsed.get("data", [])
                 if code != "0":
-                    raise RuntimeError(f"BloFin API error ({path}, code={code}): {parsed.get('msg')}")
-                return parsed.get("data", [])
+                    # BloFin batch endpoints return code="1" on partial success while data[] holds per-order results
+                    if allow_partial_batch and isinstance(data, list) and len(data) > 0:
+                        return data
+                    err_msg = str(parsed.get("msg") or "")
+                    if data:
+                        err_msg = f"{err_msg} | data={str(data)[:400]}"
+                    # Only retry explicit rate-limit errors; surface business errors immediately
+                    if code in {"152408", "429", "50011"}:
+                        raise RuntimeError(f"BloFin rate-limit ({path}, code={code}): {err_msg}")
+                    raise BloFinAPIError(path, code, err_msg, data)
+                return data
+            except BloFinAPIError:
+                raise
+            except urllib.error.HTTPError as he:
+                body_err = ""
+                try:
+                    body_err = he.read().decode("utf-8", errors="replace")[:400]
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"HTTP {he.code} ({path}): {body_err or he.reason}")
+                if he.code < 500 and he.code != 429:
+                    raise last_err from he
+                if attempt < 2:
+                    time.sleep(0.6 * (attempt + 1))
             except Exception as exc:
                 last_err = exc
                 if attempt < 2:
@@ -189,15 +225,18 @@ class BloFinV1Client:
         res = self.request("GET", "/api/v1/account/balance", {"accountType": "futures"}, auth=True)
         if isinstance(res, list) and res:
             res = res[0]
-        equity = float(res.get("totalEquity") or 0.0)
-        wallet = equity
-        avail = equity
+        total_eq_usd = float(res.get("totalEquity") or 0.0)
+        equity = total_eq_usd
+        wallet = total_eq_usd
+        avail = total_eq_usd
         for d in res.get("details", []) or []:
             if d.get("currency") == "USDT":
-                wallet = float(d.get("balance") or d.get("equity") or equity)
+                # HyroTrader tracks exact USDT equity (totalEquity is USD-converted via USDT/USD rate ~0.9992)
+                usdt_eq = float(d.get("equity") or d.get("balance") or 0.0)
+                wallet = float(d.get("balance") or usdt_eq or total_eq_usd)
                 avail = float(d.get("available") or wallet)
-                if equity <= 0:
-                    equity = float(d.get("equity") or wallet)
+                if usdt_eq > 0:
+                    equity = usdt_eq
                 break
         return AccountBalance(equity=equity, wallet_balance=wallet, available_balance=avail)
 
@@ -332,7 +371,7 @@ class BloFinV1Client:
         results: List[Any] = []
         for i in range(0, len(orders), 20):
             chunk = orders[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/batch-orders", chunk, auth=True)
+            res = self.request("POST", "/api/v1/trade/batch-orders", chunk, auth=True, allow_partial_batch=True)
             if isinstance(res, list):
                 results.extend(res)
             else:
@@ -346,7 +385,7 @@ class BloFinV1Client:
         results: List[Any] = []
         for i in range(0, len(amendments), 20):
             chunk = amendments[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/amend-batch-orders", chunk, auth=True)
+            res = self.request("POST", "/api/v1/trade/amend-batch-orders", chunk, auth=True, allow_partial_batch=True)
             if isinstance(res, list):
                 results.extend(res)
             else:
@@ -360,7 +399,7 @@ class BloFinV1Client:
         results: List[Any] = []
         for i in range(0, len(cancellations), 20):
             chunk = cancellations[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/cancel-batch-orders", chunk, auth=True)
+            res = self.request("POST", "/api/v1/trade/cancel-batch-orders", chunk, auth=True, allow_partial_batch=True)
             if isinstance(res, list):
                 results.extend(res)
             else:
@@ -402,7 +441,7 @@ class BloFinV1Client:
         contracts: float,
         trigger_price: float,
     ) -> Any:
-        """Server-side catastrophic trigger stop-loss (survives client/network downtime)."""
+        """Server-side catastrophic trigger stop-loss (order-algo with order-tpsl fallback)."""
         spec = self.get_all_swap_instruments().get(inst_id)
         tick = spec.tick_size if spec else 0.01
         trig_str = str(round_step(trigger_price, tick, "nearest"))
@@ -414,11 +453,23 @@ class BloFinV1Client:
             "orderType": "trigger",
             "triggerPrice": trig_str,
             "triggerPriceType": "mark",
-            "orderPrice": "-1",  # Market execution upon catastrophic trigger
+            "orderPrice": "-1",
             "size": str(contracts),
             "reduceOnly": "true",
         }
-        return self.request("POST", "/api/v1/trade/order-algo", payload, auth=True)
+        try:
+            return self.request("POST", "/api/v1/trade/order-algo", payload, auth=True)
+        except Exception:
+            # Proven BloFin Demo fallback: position-level TPSL endpoint
+            tpsl_payload = {
+                "instId": inst_id,
+                "marginMode": "isolated",
+                "positionSide": "net",
+                "slTriggerPrice": trig_str,
+                "slOrderPrice": "-1",
+                "size": "-1",
+            }
+            return self.request("POST", "/api/v1/trade/order-tpsl", tpsl_payload, auth=True)
 
     def execute_post_only_with_chasing(
         self,

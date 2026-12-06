@@ -435,4 +435,43 @@ def test_ws_watchdog_engine_realtime_triggers(tmp_path) -> None:
     assert ev_pay["action"] == "FLATTEN_AND_REQUEST_PAYOUT" and ev_pay["executed"] is True
 
 
+def test_blofin_fresh_nonce_on_retry_usdt_equity_and_partial_batch() -> None:
+    nonces = []
+    attempts = {"n": 0}
+
+    def retry_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        nonces.append(headers.get("ACCESS-NONCE"))
+        if "account/balance" in url:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise ConnectionError("transient glitch")
+            return json.dumps({
+                "code": "0",
+                "data": {
+                    "totalEquity": "9992.53",
+                    "details": [{"currency": "USDT", "equity": "10000.00", "balance": "10000.00", "available": "10000.00"}],
+                },
+            }).encode("utf-8")
+        if "batch-orders" in url:
+            # BloFin returns top-level code="1" on partial batch failure while data[] holds per-order statuses
+            return json.dumps({
+                "code": "1",
+                "msg": "Partial failure",
+                "data": [
+                    {"orderId": "ok_1", "code": "0", "msg": ""},
+                    {"orderId": "", "code": "150004", "msg": "Insufficient margin"},
+                ],
+            }).encode("utf-8")
+        return json.dumps({"code": "0", "data": []}).encode("utf-8")
+
+    cli = BloFinV1Client("k", "s", "p", env="demo", transport=retry_transport)
+    bal = cli.get_account_balance()
+    assert bal.equity == pytest.approx(10000.0)
+    assert len(nonces) == 2 and nonces[0] != nonces[1]
+
+    res = cli.place_batch_orders([{"instId": "BTC-USDT"}, {"instId": "ETH-USDT"}])
+    assert len(res) == 2 and res[0]["orderId"] == "ok_1" and res[1]["code"] == "150004"
+
+
+
 
