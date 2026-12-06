@@ -54,6 +54,11 @@ on:
         required: true
         default: "10000"
         type: string
+      skip_veto_rouge:
+        description: "Ignorer le Veto Rouge au 1er lancement (true recommandé sur Free Trial 7j pour tester l'exécution immédiatement)"
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: "Simulation live sans envoi d'ordres (true pour tester sans clés BloFin)"
         required: false
@@ -97,6 +102,10 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             DRY_FLAG="--dry-run"
           fi
+          VETO_FLAG=""
+          if [ "${{ inputs.skip_veto_rouge }}" = "true" ]; then
+            VETO_FLAG="--skip-veto-rouge"
+          fi
           python -m hyro_acrypto3_bot.run_bot \
             --cycle "${{ inputs.cycle }}" \
             --preset "${{ inputs.preset }}" \
@@ -105,6 +114,7 @@ jobs:
             --initial-balance "${{ inputs.initial_balance }}" \
             --state-path hyro_acrypto3_bot/data/state_hyro_acrypto3.json \
             --notify-telegram \
+            $VETO_FLAG \
             $DRY_FLAG
 
       - name: Save Bot State
