@@ -332,3 +332,112 @@ def test_v11_fallback_and_stats_when_below_min_trj() -> None:
     assert "[SOUS SEUIL]" in msg
     assert "Golden State Warriors vs Utah Jazz" in msg
 
+
+def test_v12_display_sport_competition_date_and_double_chance_hint() -> None:
+    now = datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
+    # Saturday 12/12/2026 14:30 UTC = 15:30 Paris
+    kickoff = datetime(2026, 12, 12, 14, 30, tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    events = {
+        "soccer_germany_bundesliga": [
+            {
+                "id": "bund_1",
+                "sport_title": "Bundesliga - Germany",
+                "home_team": "1. FC Köln",
+                "away_team": "RB Leipzig",
+                "commence_time": kickoff,
+                "bookmakers": [
+                    {
+                        "key": "pmu_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "1. FC Köln", "price": 3.70},
+                                    {"name": "RB Leipzig", "price": 1.75},
+                                    {"name": "Draw", "price": 3.80},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "key": "winamax_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "1. FC Köln", "price": 3.55},
+                                    {"name": "RB Leipzig", "price": 1.80},
+                                    {"name": "Draw", "price": 4.00},
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+        "basketball_nba": [
+            # 2-way NBA underdog at 3.10 (previously filtered out by min_odds=3.50!)
+            {
+                "id": "nba_310",
+                "home_team": "Miami Heat",
+                "away_team": "Orlando Magic",
+                "commence_time": kickoff,
+                "bookmakers": [
+                    {
+                        "key": "pmu_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Orlando Magic", "price": 3.10},
+                                    {"name": "Miami Heat", "price": 1.32},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "key": "winamax_fr",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Orlando Magic", "price": 2.95},
+                                    {"name": "Miami Heat", "price": 1.44},
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+    cands, fallback, _ = scan_candidates(
+        events_by_sport=events,
+        mode="cash",
+        stake=100.0,
+        bonus_book="pmu_fr",
+        hedge_book="winamax_fr",
+        min_trj=92.5,
+        now_utc=now,
+    )
+    assert len(cands) == 2
+    assert {c.event_id for c in cands} == {"bund_1", "nba_310"}
+
+    msg = format_telegram_report(
+        candidates=cands,
+        mode="cash",
+        stake=100.0,
+        bonus_book="pmu_fr",
+        hedge_book="winamax_fr",
+        sports_scanned=["soccer_germany_bundesliga", "basketball_nba"],
+        requests_remaining="325",
+    )
+    assert "Sport   : Football | Allemagne - Bundesliga" in msg
+    assert "Sport   : Basketball | USA - NBA" in msg
+    assert "Date    : Sam 12/12/2026 a 15h30 (Paris)" in msg
+    assert "Prolongations incluses" in msg
+    assert "Match nul" in msg
+    assert "Astuce Double Chance (Winamax)" in msg
+    assert "> 1.24" in msg
+

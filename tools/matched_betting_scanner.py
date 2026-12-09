@@ -58,12 +58,29 @@ SPORT_LABELS: dict[str, str] = {
     "soccer_spain_la_liga": "La Liga",
     "soccer_italy_serie_a": "Serie A",
     "soccer_germany_bundesliga": "Bundesliga",
-    "soccer_uefa_champs_league": "Champions League",
-    "soccer_uefa_europa_league": "Europa League",
+    "soccer_uefa_champs_league": "Ligue des Champions",
+    "soccer_uefa_europa_league": "Ligue Europa",
+    "soccer_uefa_europa_conference_league": "Ligue Conference",
     "basketball_nba": "NBA",
     "basketball_euroleague": "EuroLeague",
     "icehockey_nhl": "NHL",
 }
+
+SPORT_DETAILS: dict[str, tuple[str, str]] = {
+    "soccer_epl": ("Football", "Angleterre - Premier League"),
+    "soccer_france_ligue_one": ("Football", "France - Ligue 1"),
+    "soccer_spain_la_liga": ("Football", "Espagne - La Liga"),
+    "soccer_italy_serie_a": ("Football", "Italie - Serie A"),
+    "soccer_germany_bundesliga": ("Football", "Allemagne - Bundesliga"),
+    "soccer_uefa_champs_league": ("Football", "Europe - Ligue des Champions (UEFA)"),
+    "soccer_uefa_europa_league": ("Football", "Europe - Ligue Europa (UEFA)"),
+    "soccer_uefa_europa_conference_league": ("Football", "Europe - Ligue Conference (UEFA)"),
+    "basketball_nba": ("Basketball", "USA - NBA"),
+    "basketball_euroleague": ("Basketball", "Europe - EuroLeague"),
+    "icehockey_nhl": ("Hockey sur glace", "USA/Canada - NHL"),
+}
+
+FR_WEEKDAYS: tuple[str, ...] = ("Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim")
 
 SPORT_PRESETS: dict[str, tuple[str, ...]] = {
     "top_fr": (
@@ -75,6 +92,18 @@ SPORT_PRESETS: dict[str, tuple[str, ...]] = {
         "soccer_uefa_champs_league",
         "basketball_nba",
     ),
+    "top_fr_plus": (
+        "soccer_epl",
+        "soccer_france_ligue_one",
+        "soccer_spain_la_liga",
+        "soccer_italy_serie_a",
+        "soccer_germany_bundesliga",
+        "soccer_uefa_champs_league",
+        "soccer_uefa_europa_league",
+        "basketball_nba",
+        "basketball_euroleague",
+        "icehockey_nhl",
+    ),
     "football": (
         "soccer_epl",
         "soccer_france_ligue_one",
@@ -83,6 +112,7 @@ SPORT_PRESETS: dict[str, tuple[str, ...]] = {
         "soccer_germany_bundesliga",
         "soccer_uefa_champs_league",
         "soccer_uefa_europa_league",
+        "soccer_uefa_europa_conference_league",
     ),
     "two_way": (
         "basketball_nba",
@@ -97,6 +127,7 @@ SPORT_PRESETS: dict[str, tuple[str, ...]] = {
         "soccer_germany_bundesliga",
         "soccer_uefa_champs_league",
         "soccer_uefa_europa_league",
+        "soccer_uefa_europa_conference_league",
         "basketball_nba",
         "basketball_euroleague",
         "icehockey_nhl",
@@ -117,6 +148,7 @@ class CandidateBet:
     hedge_legs: tuple[tuple[str, str, float, float], ...]  # (book_key, outcome_name, odd, stake)
     result: DutchResult
     o2_target_2way: float | None = None  # Min O2 for off-API 2-way hedge (e.g. CircusBet)
+    sport_title: str = ""  # Exact competition title from The Odds API when provided
 
 
 @dataclass
@@ -134,6 +166,35 @@ def _book_name(key: str) -> str:
 
 def _sport_name(key: str) -> str:
     return SPORT_LABELS.get(key, key)
+
+
+def _sport_and_competition(sport_key: str, sport_title: str = "") -> tuple[str, str]:
+    if sport_key in SPORT_DETAILS:
+        return SPORT_DETAILS[sport_key]
+    if sport_key.startswith("soccer_"):
+        cat = "Football"
+    elif sport_key.startswith("basketball_"):
+        cat = "Basketball"
+    elif sport_key.startswith("tennis_"):
+        cat = "Tennis"
+    elif sport_key.startswith("icehockey_"):
+        cat = "Hockey sur glace"
+    elif sport_key.startswith("rugby"):
+        cat = "Rugby"
+    else:
+        cat = "Sport"
+    comp = sport_title.strip() or _sport_name(sport_key)
+    return cat, comp
+
+
+def _outcome_label_fr(name: str) -> str:
+    return "Match nul" if name.strip().lower() == "draw" else name
+
+
+def _format_paris_datetime(dt_utc: datetime) -> str:
+    dt_p = dt_utc.astimezone(PARIS_TZ)
+    day_fr = FR_WEEKDAYS[dt_p.weekday()]
+    return f"{day_fr} {dt_p.strftime('%d/%m/%Y')} a {dt_p.strftime('%Hh%M')} (Paris)"
 
 
 def _parse_iso_utc(raw: str) -> datetime:
@@ -245,6 +306,7 @@ def _extract_event_candidates(
     away = str(event.get("away_team", "")).strip()
     match_label = f"{home} vs {away}"
     event_id = str(event.get("id", f"{sport_key}:{match_label}"))
+    sport_title = str(event.get("sport_title", "")).strip()
 
     bookmakers = event.get("bookmakers") or []
     if len(bookmakers) < 2:
@@ -423,10 +485,13 @@ def _extract_event_candidates(
                     market_desc = f"Handicap {pt_val:+g} (2 issues)"
                 elif n_outcomes == 2:
                     market_type = "h2h_2way"
-                    market_desc = "Vainqueur (2 issues)"
+                    if sport_key.startswith(("basketball_", "icehockey_")):
+                        market_desc = "Vainqueur (2 issues — Prolongations incluses)"
+                    else:
+                        market_desc = "Vainqueur (2 issues)"
                 else:
                     market_type = "h2h_3way"
-                    market_desc = "1N2 (3 issues)"
+                    market_desc = "1N2 (3 issues — 90 min temps reglementaire)"
 
                 o2_thresh = _compute_off_api_o2_threshold(mode, stake, o1, tau)
 
@@ -442,6 +507,7 @@ def _extract_event_candidates(
                     hedge_legs=hedge_legs,
                     result=res,
                     o2_target_2way=o2_thresh,
+                    sport_title=sport_title,
                 )
 
                 if res.trj_pct >= min_trj:
@@ -497,9 +563,14 @@ def scan_candidates(
     """Retourne (candidates >= min_trj, fallback_top_n sous min_trj, stats)."""
     ref_now = now_utc or datetime.now(timezone.utc)
     if min_odds is None:
-        min_odds = 1.70 if mode == "qualify" else 3.50
+        if mode == "qualify":
+            min_odds = 1.70
+        elif mode == "freebet":
+            min_odds = 4.00
+        else:
+            min_odds = 2.60
     if max_odds is None:
-        max_odds = 2.50 if mode == "qualify" else 6.50
+        max_odds = 2.50 if mode == "qualify" else 8.00
 
     stats = ScanStats()
     all_cands: list[CandidateBet] = []
@@ -607,18 +678,29 @@ def fetch_odds_for_sport(
 
 
 def _format_candidate_block(idx: int, c: CandidateBet, hedge_book: str, tag: str = "") -> list[str]:
-    dt_paris = c.commence_utc.astimezone(PARIS_TZ).strftime("%d/%m %H:%M")
+    dt_paris_full = _format_paris_datetime(c.commence_utc)
+    sport_cat, comp_label = _sport_and_competition(c.sport_key, c.sport_title)
     r = c.result
     prefix = f"#{idx}{tag}"
     block = [
         f"{prefix} | +{r.guaranteed_profit:.2f} EUR GARANTI | TRJ {r.trj_pct:.2f}% | Cap {r.total_capital_required:.0f} EUR",
-        f"  {_sport_name(c.sport_key)} | {c.match_label} ({dt_paris})",
-        f"  Marche : {c.market_desc}",
-        f"  -> BONUS ({_book_name(c.bonus_book)}) : {r.stake1:.2f} EUR sur {c.bonus_outcome} @ {r.odds1:.2f}",
+        f"  Sport   : {sport_cat} | {comp_label}",
+        f"  Match   : {c.match_label}",
+        f"  Date    : {dt_paris_full}",
+        f"  Marche  : {c.market_desc}",
+        f"  -> BONUS ({_book_name(c.bonus_book)}) : {r.stake1:.2f} EUR sur {_outcome_label_fr(c.bonus_outcome)} @ {r.odds1:.2f}",
     ]
     for h_book, h_oc, h_odd, h_stake in c.hedge_legs:
         block.append(
-            f"  -> COUV ({_book_name(h_book)}) : {h_stake:.2f} EUR sur {h_oc} @ {h_odd:.2f}"
+            f"  -> COUV ({_book_name(h_book)}) : {h_stake:.2f} EUR sur {_outcome_label_fr(h_oc)} @ {h_odd:.2f}"
+        )
+    if c.market_type == "h2h_3way" and len(c.hedge_legs) == 2:
+        oc_a, odd_a = _outcome_label_fr(c.hedge_legs[0][1]), c.hedge_legs[0][2]
+        oc_b, odd_b = _outcome_label_fr(c.hedge_legs[1][1]), c.hedge_legs[1][2]
+        dc_equiv = 1.0 / ((1.0 / odd_a) + (1.0 / odd_b))
+        h_name = _book_name(hedge_book) if hedge_book != "any_fr" else "couv."
+        block.append(
+            f'  -> Astuce Double Chance ({h_name}) : si "{oc_a} ou {oc_b}" > {dc_equiv:.2f}, prends la DC (plus rentable !)'
         )
     if c.o2_target_2way is not None and hedge_book == "any_fr":
         block.append(

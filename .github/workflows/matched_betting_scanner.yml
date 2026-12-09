@@ -43,22 +43,23 @@ on:
           - pmu_fr
           - netbet_fr
       sports:
-        description: "Ligues a scanner (top_fr = ~7 credits sur 500 gratuits/mois)"
+        description: "Ligues a scanner (top_fr = 7 credits, top_fr_plus = 10 credits avec Europa/EuroLeague/NHL)"
         required: true
         default: "top_fr"
         type: choice
         options:
           - top_fr
+          - top_fr_plus
           - football
           - two_way
           - all
       include_totals:
-        description: "Scanner aussi Plus/Moins de buts/points (+1 credit/sport)"
+        description: "Plus/Moins (+1 credit/sport — utile en mode qualify uniquement, inutile en cash/freebet)"
         required: false
         default: false
         type: boolean
       include_spreads:
-        description: "Scanner aussi Handicaps .5 NBA/Foot (+1 credit/sport)"
+        description: "Handicaps .5 (+1 credit/sport — utile en mode qualify uniquement, inutile en cash/freebet)"
         required: false
         default: false
         type: boolean
