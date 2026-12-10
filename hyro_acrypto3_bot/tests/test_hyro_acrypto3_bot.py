@@ -477,5 +477,36 @@ def test_blofin_fresh_nonce_on_retry_usdt_equity_and_partial_batch() -> None:
     assert len(res) == 2 and res[0]["orderId"] == "ok_1" and res[1]["code"] == "150004"
 
 
+def test_blofin_get_retries_six_times_and_order_post_no_timeout_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hyro_acrypto3_bot.blofin_client as bc
+
+    monkeypatch.setattr(bc.time, "sleep", lambda _s: None)
+    calls = {"get": 0, "post_order": 0}
+
+    def flaky_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        assert timeout == 30
+        if method == "GET" and "account/balance" in url:
+            calls["get"] += 1
+            if calls["get"] < 5:
+                raise TimeoutError("The read operation timed out")
+            return json.dumps({
+                "code": "0",
+                "data": {"totalEquity": "9900", "details": [{"currency": "USDT", "equity": "9900.0"}]},
+            }).encode("utf-8")
+        if method == "POST" and url.endswith("/api/v1/trade/order"):
+            calls["post_order"] += 1
+            raise TimeoutError("The read operation timed out")
+        return json.dumps({"code": "0", "data": []}).encode("utf-8")
+
+    cli = BloFinV1Client("k", "s", "p", env="demo", transport=flaky_transport)
+    bal = cli.get_account_balance()
+    assert bal.equity == pytest.approx(9900.0)
+    assert calls["get"] == 5  # Surmonte 4 timeouts consécutifs sur GET
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        cli.place_order(inst_id="BTC-USDT", side="buy", contracts=1.0, order_type="market")
+    assert calls["post_order"] == 1  # Jamais de retry aveugle sur POST order après read timeout !
+
+
 
 

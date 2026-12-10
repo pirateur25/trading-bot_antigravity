@@ -126,9 +126,33 @@ def main() -> None:
         equity = float(state.get("last_equity_usd", init_bal))
         positions = []
     else:
-        bal = client.get_account_balance()
-        equity = bal.equity if bal.equity > 0 else init_bal
-        positions = client.get_positions()
+        try:
+            bal = client.get_account_balance()
+            equity = bal.equity if bal.equity > 0 else init_bal
+            positions = client.get_positions()
+        except Exception as exc:
+            err_str = str(exc)
+            err_low = err_str.lower()
+            transient_markers = ("timed out", "timeout", "http 5", "rate-limit", "connection", "remote end closed", "temporary failure")
+            if any(m in err_low for m in transient_markers):
+                now_str = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                skip_report = {
+                    "utc": now_str,
+                    "cycle": args.cycle,
+                    "preset": preset.name,
+                    "env": args.env,
+                    "status": "TRANSIENT_API_TIMEOUT_SKIPPED",
+                    "error": err_str[:300],
+                }
+                if args.notify_telegram:
+                    send_telegram(
+                        f"⚠️ <b>[Hyro A_Crypto3 {args.cycle.upper()} — {preset.name}]</b>\n"
+                        f"BloFin API temporairement injoignable après 6 tentatives (cycle reporté au prochain cron) :\n"
+                        f"<code>{err_str[:220]}</code>"
+                    )
+                print(json.dumps(skip_report, indent=2))
+                return
+            raise
 
     cur_gross = sum(p.notional_usd for p in positions) / max(1e-6, init_bal)
 

@@ -105,7 +105,7 @@ class BloFinV1Client:
         passphrase: str = "",
         *,
         env: str = "demo",
-        timeout: int = 20,
+        timeout: int = 30,
         transport: Optional[TransportFn] = None,
     ) -> None:
         self.api_key = (api_key or "").strip()
@@ -147,8 +147,16 @@ class BloFinV1Client:
         if auth and not (self.api_key and self.api_secret and self.passphrase):
             raise RuntimeError("Missing BLOFIN_API_KEY / BLOFIN_API_SECRET / BLOFIN_PASSPHRASE.")
 
+        is_get = method_u == "GET"
+        is_order_post = (not is_get) and path in {
+            "/api/v1/trade/order",
+            "/api/v1/trade/batch-orders",
+            "/api/v1/trade/order-tpsl",
+            "/api/v1/trade/order-algo",
+        }
+        max_attempts = 6 if is_get else 3
         last_err: Optional[Exception] = None
-        for attempt in range(3):
+        for attempt in range(max_attempts):
             # CRITICAL: fresh timestamp, nonce & signature on EVERY attempt (prevents code=152407 Repeated nonce!)
             ts_str = str(int(time.time() * 1000))
             nonce = str(uuid.uuid4())
@@ -193,12 +201,16 @@ class BloFinV1Client:
                 last_err = RuntimeError(f"HTTP {he.code} ({path}): {body_err or he.reason}")
                 if he.code < 500 and he.code != 429:
                     raise last_err from he
-                if attempt < 2:
-                    time.sleep(0.6 * (attempt + 1))
+                if attempt < max_attempts - 1:
+                    time.sleep(min(15.0, 1.5 * (2 ** attempt)))
             except Exception as exc:
                 last_err = exc
-                if attempt < 2:
-                    time.sleep(0.6 * (attempt + 1))
+                err_low = str(exc).lower()
+                # Never blindly retry an order-creation POST after a read timeout (risk of duplicate order)
+                if is_order_post and (isinstance(exc, TimeoutError) or "timed out" in err_low):
+                    break
+                if attempt < max_attempts - 1:
+                    time.sleep(min(15.0, 1.5 * (2 ** attempt)))
         raise RuntimeError(f"BloFin request {method_u} {path} failed: {last_err}")
 
     def get_all_swap_instruments(self, force_refresh: bool = False) -> Dict[str, InstrumentSpec]:
