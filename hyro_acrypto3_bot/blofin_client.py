@@ -477,18 +477,26 @@ class BloFinV1Client:
         rows = self.request("GET", "/api/v1/trade/orders-algo-pending", {"orderType": order_type}, auth=True)
         return rows if isinstance(rows, list) else []
 
-    def cancel_algo_orders(self, algos: List[Dict[str, Any]]) -> Any:
-        """Cancel stale server-side trigger orders before refreshing H4 catastrophic SLs."""
+    def cancel_algo_orders(self, algos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Cancel stale server-side trigger orders one-by-one via BloFin `POST /api/v1/trade/cancel-algo` (singular)."""
         if not algos:
             return []
-        results: List[Any] = []
-        for i in range(0, len(algos), 20):
-            chunk = algos[i : i + 20]
-            res = self.request("POST", "/api/v1/trade/cancel-algos", chunk, auth=True)
-            if isinstance(res, list):
-                results.extend(res)
-            else:
-                results.append(res)
+        results: List[Dict[str, Any]] = []
+        for idx_a, item in enumerate(algos):
+            inst_id = str(item.get("instId") or "").strip()
+            algo_id = str(item.get("algoId") or "").strip()
+            if not algo_id:
+                continue
+            if idx_a > 0:
+                time.sleep(0.08)
+            body: Dict[str, Any] = {"algoId": algo_id}
+            if inst_id:
+                body["instId"] = inst_id
+            try:
+                res = self.request("POST", "/api/v1/trade/cancel-algo", body, auth=True)
+                results.append({"instId": inst_id, "algoId": algo_id, "ok": True, "res": res})
+            except Exception as exc:
+                results.append({"instId": inst_id, "algoId": algo_id, "ok": False, "error": str(exc)})
         return results
 
     def place_catastrophic_trigger_sl(

@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from hyro_acrypto3_bot.config import MEME_LOWCAP_COINS, HyroPreset
+from hyro_acrypto3_bot.config import HyroPreset, leg_cap_for_coin, leverage_for_coin
 
 
 def compute_target_vol(
@@ -196,8 +196,9 @@ def compute_catastrophic_sl_plan(
     max_sigma_mult: float = 3.5,
     min_sl_dist: float = 0.025,
     max_sl_dist: float = 0.15,
+    liq_safety_frac: float = 0.65,
 ) -> Dict[str, Any]:
-    """Calibrate server-side BloFin catastrophic trigger SLs so a simultaneous -3.5σ shock stays under -78% D_day."""
+    """Calibrate server-side BloFin catastrophic trigger SLs strictly inside isolated liquidation & -78% D_day."""
     active = {c: float(w) for c, w in weights.items() if abs(w) >= 0.005 and mark_prices.get(c, 0.0) > 0}
     if not active:
         return {"budget_dd_pct": round(max_day_dd_budget_frac * preset.d_day * 100.0, 2), "shock_k": 0.0, "worst_simultaneous_loss_pct": 0.0, "legs": []}
@@ -212,7 +213,10 @@ def compute_catastrophic_sl_plan(
     for c in sorted(active.keys()):
         w = active[c]
         px = float(mark_prices[c])
-        dist = max(min_sl_dist, min(max_sl_dist, k_shock * vol_map[c]))
+        lev = max(1, leverage_for_coin(c, preset))
+        liq_safe_cap = liq_safety_frac / lev
+        eff_max_dist = min(max_sl_dist, liq_safe_cap)
+        dist = max(min(min_sl_dist, eff_max_dist), min(eff_max_dist, k_shock * vol_map[c]))
         trig_px = px * (1.0 - dist) if w > 0 else px * (1.0 + dist)
         close_side = "sell" if w > 0 else "buy"
         worst_loss += abs(w) * dist
@@ -220,8 +224,10 @@ def compute_catastrophic_sl_plan(
             "coin": c,
             "side": close_side,
             "weight": round(w, 4),
+            "leverage": lev,
             "daily_vol": round(vol_map[c], 4),
             "sl_dist_pct": round(dist * 100.0, 2),
+            "liq_safe_cap_pct": round(liq_safe_cap * 100.0, 2),
             "mark_price": round(px, 6),
             "trigger_price": round(trig_px, 6),
         })
@@ -241,15 +247,15 @@ def scale_and_cap_weights(
     target_vol_ann: float,
     preset: HyroPreset,
 ) -> Dict[str, float]:
-    """Scale unit weights to target_vol_ann and enforce all HyroTrader exposure caps."""
+    """Scale unit weights to target_vol_ann and enforce all HyroTrader exposure & margin caps."""
     if port_vol_ann <= 1e-9 or not w_unit:
         return {}
     scale = min(preset.gross_cap, target_vol_ann / port_vol_ann)
     w = {c: v * scale for c, v in w_unit.items() if abs(v) > 1e-9}
 
-    # 1. Per-leg cap & HyroTrader <= 5% meme/low-cap buffer (4.5%)
+    # 1. Whitelist per-leg cap: majors <= 25%, established large-caps <= 10%, ALL other alts/memes <= 4.5% E_0
     for c in list(w.keys()):
-        cap = preset.meme_leg_cap if (c in MEME_LOWCAP_COINS or c.upper() in MEME_LOWCAP_COINS) else preset.max_single_leg_cap
+        cap = leg_cap_for_coin(c, preset)
         if abs(w[c]) > cap:
             w[c] = cap if w[c] > 0 else -cap
 
@@ -259,10 +265,17 @@ def scale_and_cap_weights(
         factor = preset.net_cap / abs(net_l)
         w = {c: v * factor for c, v in w.items()}
 
-    # 3. Gross cap (<= 1.85x)
+    # 3. Gross cap (<= 1.85x eval / 1.75x funded)
     gross = sum(abs(v) for v in w.values())
     if gross > preset.gross_cap:
         factor = preset.gross_cap / gross
+        w = {c: v * factor for c, v in w.items()}
+
+    # 4. Total isolated margin budget cap (<= 22% E_0, strict buffer under HyroTrader 25% funded margin rule)
+    max_margin = float(getattr(preset, "max_margin_frac", 0.22) or 0.22)
+    est_margin = sum(abs(v) / max(1, leverage_for_coin(c, preset)) for c, v in w.items())
+    if est_margin > max_margin and est_margin > 1e-9:
+        factor = max_margin / est_margin
         w = {c: v * factor for c, v in w.items()}
 
     return {c: round(v, 6) for c, v in w.items() if abs(v) >= 0.005}
@@ -428,6 +441,64 @@ def evaluate_m15_watchdog(
     return WatchdogAction("OK", "HEALTHY", round(eq_rel, 6), round(day_pnl_rel, 6), False, False)
 
 
+def update_qualifying_close_tracker(
+    state: Dict[str, Any],
+    cur_weights: Dict[str, float],
+    *,
+    min_qual_notional_frac: float = 0.05,
+    closed_dust_frac: float = 0.005,
+) -> List[str]:
+    """Track peak notional fraction per open position and credit a HyroTrader Trading Day ONLY upon close/flip.
+
+    Live HyroTrader badge evidence (Free Trial Dec 2026):
+      A UTC day is counted ONLY when a trade from a position >= 5% of initial balance ($500 on $10k)
+      actually CLOSES (full close, SL/TP close, or sign flip) — NOT merely by holding it open.
+    """
+    prev_raw = state.get("open_peak_notional_frac") or {}
+    prev_map: Dict[str, Dict[str, Any]] = {}
+    if isinstance(prev_raw, dict):
+        for k, v in prev_raw.items():
+            if isinstance(v, dict):
+                prev_map[str(k)] = {
+                    "peak_w": float(v.get("peak_w") or 0.0),
+                    "sign": int(v.get("sign") or 0),
+                }
+            else:
+                try:
+                    val = float(v)
+                    prev_map[str(k)] = {"peak_w": abs(val), "sign": 1 if val >= 0 else -1}
+                except Exception:
+                    continue
+
+    qualified_closes: List[str] = []
+    next_map: Dict[str, Dict[str, Any]] = {}
+
+    for coin, rec in prev_map.items():
+        cw = float(cur_weights.get(coin, 0.0))
+        prev_peak = float(rec["peak_w"])
+        prev_sign = int(rec["sign"])
+        cur_sign = 1 if cw > 0 else (-1 if cw < 0 else 0)
+        is_closed = abs(cw) < closed_dust_frac
+        is_flipped = (prev_sign != 0 and cur_sign != 0 and prev_sign != cur_sign)
+
+        if is_closed or is_flipped:
+            if prev_peak >= min_qual_notional_frac:
+                qualified_closes.append(coin)
+            if is_flipped and abs(cw) >= closed_dust_frac:
+                next_map[coin] = {"peak_w": round(abs(cw), 6), "sign": cur_sign}
+        else:
+            next_map[coin] = {"peak_w": round(max(prev_peak, abs(cw)), 6), "sign": cur_sign or prev_sign}
+
+    for coin, cw in cur_weights.items():
+        if abs(cw) >= closed_dust_frac and coin not in next_map:
+            next_map[coin] = {"peak_w": round(abs(cw), 6), "sign": 1 if cw > 0 else -1}
+
+    state["open_peak_notional_frac"] = next_map
+    if qualified_closes:
+        state["had_qualifying_exposure_today"] = True
+    return sorted(qualified_closes)
+
+
 def rollover_utc_day_state(
     state: Dict[str, Any],
     *,
@@ -461,5 +532,6 @@ def rollover_utc_day_state(
     state["day_locked"] = False
     state["soft_trimmed_today"] = False
     state["had_qualifying_exposure_today"] = False
+    state["endgame_btc_opened_day"] = None
     return state
 

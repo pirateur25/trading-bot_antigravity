@@ -27,10 +27,16 @@ BLOFIN_WS_PRIVATE_ENDPOINTS: Dict[str, str] = {
 
 STABLECOINS: FrozenSet[str] = frozenset({"USDC", "USDT", "DAI", "FDUSD", "USDE", "USDH", "PYUSD"})
 
-# Major high-liquidity perpetuals eligible for 15x isolated leverage (keeps funded margin <= 18% < 25% Hyro cap)
+# Major high-liquidity perpetuals eligible for 8x isolated leverage (liq ~12%, SL <= 8.1%) & full leg cap
 MAJOR_COINS: FrozenSet[str] = frozenset({"BTC", "ETH", "SOL", "XRP", "BNB"})
 
-# HyroTrader caps meme/low-cap exposure at 5% initial balance -> enforce 4.5% hard buffer
+# Established large-cap altcoins eligible for up to 10% leg cap (5x isolated leverage, liq ~19.4%, SL <= 13%)
+ESTABLISHED_LARGECAP_COINS: FrozenSet[str] = frozenset({
+    "LTC", "LINK", "ADA", "AVAX", "AAVE", "SUI", "UNI", "NEAR", "TON", "DOT", "BCH", "XMR", "TRX",
+})
+
+# Legacy meme set (kept exported for compatibility; ALL coins outside MAJOR_COINS + ESTABLISHED_LARGECAP_COINS
+# are now strictly capped at 4.5% E_0 to guarantee compliance with HyroTrader's 5% meme/low-cap rule!)
 MEME_LOWCAP_COINS: FrozenSet[str] = frozenset({
     "PEPE", "kPEPE", "DOGE", "TRUMP", "PUMP", "WIF", "BONK", "kBONK",
     "SHIB", "kSHIB", "FLOKI", "kFLOKI", "MEME", "BOME", "FARTCOIN", "PENGU",
@@ -74,12 +80,14 @@ class HyroPreset:
     funded_auto_deleverage_gross: float = 1.85
     net_cap: float = 0.75
     rebal_buffer: float = 0.15
-    meme_leg_cap: float = 0.045        # Strict buffer under HyroTrader 5% meme rule
-    max_single_leg_cap: float = 0.25
+    meme_leg_cap: float = 0.045        # Strict buffer under HyroTrader 5% meme/low-cap rule (default for non-whitelisted alts)
+    largecap_leg_cap: float = 0.10     # Cap for established large-cap altcoins
+    max_single_leg_cap: float = 0.25   # Cap for top-5 liquid majors
+    max_margin_frac: float = 0.22      # Hard isolated margin budget (<= 22% E_0, safe under HyroTrader 25% funded cap)
     top_k: int = 20
-    major_leverage: int = 15           # Keeps isolated margin <= 12-18% E_0 (under 25% funded cap!)
-    alt_leverage: int = 10
-    default_leverage: int = 10
+    major_leverage: int = 8            # 8x isolated -> liq ~12.0%, SL strictly <= 8.1% (zero liquidations!)
+    alt_leverage: int = 5              # 5x isolated -> liq ~19.4%, SL strictly <= 13.0% (zero liquidations!)
+    default_leverage: int = 5
     # Truncated-Browne HJB params (v3)
     tb_eta: float = 0.70
     tb_lambda_rem: float = 1.25
@@ -94,9 +102,22 @@ class HyroPreset:
 
 
 def leverage_for_coin(coin: str, preset: HyroPreset) -> int:
-    """Return 15x for majors / 10x for alts to keep funded isolated margin safely under HyroTrader's 25% cap."""
+    """Return 8x for top-5 majors / 5x for alts so catastrophic SLs always trigger well before isolated liquidation."""
     base = coin.strip().upper().replace("-USDT", "")
     return preset.major_leverage if base in MAJOR_COINS else preset.alt_leverage
+
+
+def leg_cap_for_coin(coin: str, preset: HyroPreset) -> float:
+    """Whitelist-based single-leg cap: only liquid majors/large-caps may exceed HyroTrader's 4.5% low-cap/meme buffer."""
+    raw = coin.strip()
+    base = raw.upper().replace("-USDT", "")
+    if raw in MEME_LOWCAP_COINS or base in MEME_LOWCAP_COINS:
+        return preset.meme_leg_cap
+    if base in MAJOR_COINS:
+        return preset.max_single_leg_cap
+    if base in ESTABLISHED_LARGECAP_COINS:
+        return preset.largecap_leg_cap
+    return preset.meme_leg_cap
 
 
 PRESETS: Dict[str, HyroPreset] = {

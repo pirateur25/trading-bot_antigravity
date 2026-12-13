@@ -23,9 +23,9 @@ import os
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
-from hyro_acrypto3_bot.blofin_client import BloFinV1Client
+from hyro_acrypto3_bot.blofin_client import BloFinV1Client, OpenPosition
 from hyro_acrypto3_bot.config import PRESETS, hl_coin_to_blofin_inst, leverage_for_coin
 from hyro_acrypto3_bot.market_data import fetch_top20_market_panel
 from hyro_acrypto3_bot.prop_risk import (
@@ -38,6 +38,7 @@ from hyro_acrypto3_bot.prop_risk import (
     rollover_utc_day_state,
     scale_and_cap_weights,
     should_run_endgame_microtrade,
+    update_qualifying_close_tracker,
 )
 from hyro_acrypto3_bot.signal_engine import compute_acrypto3_unit_weights
 
@@ -69,6 +70,8 @@ def load_state(path: Path, initial_balance: float, preset_name: str) -> Dict[str
         st = json.loads(path.read_text(encoding="utf-8"))
         st.setdefault("first_payout_done", False)
         st.setdefault("challenge_started", False)
+        st.setdefault("open_peak_notional_frac", {})
+        st.setdefault("endgame_btc_opened_day", None)
         return st
     return {
         "preset": preset_name,
@@ -83,6 +86,8 @@ def load_state(path: Path, initial_balance: float, preset_name: str) -> Dict[str
         "challenge_started": False,
         "soft_trimmed_today": False,
         "had_qualifying_exposure_today": False,
+        "open_peak_notional_frac": {},
+        "endgame_btc_opened_day": None,
         "last_run_utc": None,
         "last_equity_usd": initial_balance,
         "last_action": "INIT",
@@ -92,6 +97,234 @@ def load_state(path: Path, initial_balance: float, preset_name: str) -> Dict[str
 def save_state(path: Path, state: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def plan_rebalance_orders(
+    *,
+    client: BloFinV1Client,
+    preset: Any,
+    final_targets: Dict[str, float],
+    cur_weights: Dict[str, float],
+    pos_by_coin: Dict[str, OpenPosition],
+    panel: Dict[str, Any],
+    init_bal: float,
+    execution_mode: str,
+    endgame_active: bool,
+    dry_run: bool,
+    max_price_divergence: float = 0.25,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Build BloFin orders with exact zombie full-close, BloFin-native pricing & price-divergence guard."""
+    orders_plan: List[Dict[str, Any]] = []
+    batch_meta: List[Dict[str, Any]] = []
+    submitted_recs: List[Dict[str, Any]] = []
+
+    for coin, tw in sorted(final_targets.items()):
+        cw = cur_weights.get(coin, 0.0)
+        pos = pos_by_coin.get(coin)
+        is_full_close = bool(abs(tw) < 1e-6 and pos is not None and pos.contracts > 0)
+
+        if is_full_close:
+            # Always close zombie / delisted / dust positions using exact live BloFin contracts & instId
+            assert pos is not None
+            inst_id = pos.inst_id
+            side = "sell" if pos.side_int == 1 else "buy"
+            contracts = float(pos.contracts)
+            is_reduce = True
+            delta_usd = -pos.notional_usd * pos.side_int
+            hl_px = float(panel.get("mark_prices", {}).get(coin, 0.0))
+            exec_px = float(pos.mark_price or hl_px)
+        else:
+            delta_w = tw - cw
+            if abs(delta_w) < 0.005:
+                continue
+            inst_id = panel.get("inst_map", {}).get(coin, hl_coin_to_blofin_inst(coin))
+            delta_usd = delta_w * init_bal
+            side = "buy" if delta_usd > 0 else "sell"
+            is_reduce = bool(abs(tw) < abs(cw) and tw * cw >= 0)
+            hl_px = float(panel.get("mark_prices", {}).get(coin, 0.0))
+            exec_px = float(pos.mark_price) if (pos is not None and pos.mark_price > 0) else hl_px
+            contracts = 0.0
+
+        lev = leverage_for_coin(coin, preset)
+        order_type = "market" if (execution_mode == "market" or endgame_active) else "post_only"
+
+        # Fetch real BloFin orderbook price BEFORE sizing contracts so demo/feed divergences can never distort size
+        ob_top: Optional[Dict[str, float]] = None
+        if not dry_run:
+            try:
+                ob_top = client.get_orderbook_top(inst_id, size=5)
+            except Exception:
+                ob_top = None
+
+        blofin_mid = float(ob_top["mid"]) if (ob_top and ob_top.get("mid", 0.0) > 0) else exec_px
+        if not is_full_close:
+            if not dry_run and not is_reduce and hl_px > 0 and blofin_mid > 0:
+                div = abs(blofin_mid - hl_px) / hl_px
+                if div > max_price_divergence:
+                    orders_plan.append({
+                        "coin": coin,
+                        "inst_id": inst_id,
+                        "side": side,
+                        "order_type": order_type,
+                        "leverage": lev,
+                        "contracts": 0.0,
+                        "price": str(round(blofin_mid, 6)),
+                        "reduce_only": is_reduce,
+                        "delta_usd": round(delta_usd, 2),
+                        "target_w": round(tw, 4),
+                        "status": "SKIPPED_PRICE_DIVERGENCE",
+                        "divergence_pct": round(div * 100.0, 2),
+                    })
+                    continue
+            contracts = client.compute_contracts(inst_id, delta_usd, blofin_mid) if blofin_mid > 0 else 0.0
+            if contracts <= 0:
+                continue
+
+        limit_px: Optional[float] = None
+        if order_type == "post_only":
+            if ob_top and (ob_top.get("best_bid", 0.0) > 0 or ob_top.get("best_ask", 0.0) > 0):
+                limit_px = ob_top["best_bid"] if side == "buy" else ob_top["best_ask"]
+            else:
+                limit_px = blofin_mid
+
+        payload = client.build_order_payload(
+            inst_id=inst_id,
+            side=side,
+            contracts=contracts,
+            order_type=order_type,
+            price=limit_px,
+            reduce_only=is_reduce,
+        )
+        order_rec: Dict[str, Any] = {
+            "coin": coin,
+            "inst_id": inst_id,
+            "side": side,
+            "order_type": order_type,
+            "leverage": lev,
+            "contracts": contracts,
+            "price": payload.get("price"),
+            "reduce_only": is_reduce,
+            "delta_usd": round(delta_usd, 2),
+            "target_w": round(tw, 4),
+            "status": "DRY_RUN",
+        }
+        if not dry_run:
+            if not is_reduce:
+                client.ensure_leverage(inst_id, leverage=lev)
+            batch_meta.append({
+                "inst_id": inst_id,
+                "side": side,
+                "reduce_only": is_reduce,
+                "init_price": float(limit_px or blofin_mid),
+                "contracts": contracts,
+                "payload": payload,
+            })
+            submitted_recs.append(order_rec)
+        orders_plan.append(order_rec)
+
+    return orders_plan, batch_meta, submitted_recs
+
+
+def sync_catastrophic_stop_losses(
+    *,
+    client: BloFinV1Client,
+    preset: Any,
+    live_pos: List[OpenPosition],
+    inst_to_coin: Dict[str, str],
+    daily_vols: Dict[str, float],
+    init_bal: float,
+    dry_run: bool,
+    no_server_sl: bool,
+    fallback_weights: Dict[str, float],
+    fallback_marks: Dict[str, float],
+) -> Dict[str, Any]:
+    """Cancel old BloFin trigger algos cleanly (no stacking!) and sync liquidation-safe SLs from live BloFin marks."""
+    if not dry_run:
+        sl_weights: Dict[str, float] = {}
+        sl_marks: Dict[str, float] = {}
+        for pos in live_pos:
+            coin = inst_to_coin.get(pos.inst_id, pos.inst_id.replace("-USDT", ""))
+            sl_weights[coin] = (pos.notional_usd * pos.side_int) / max(1e-6, init_bal)
+            sl_marks[coin] = float(pos.mark_price)
+    else:
+        sl_weights = dict(fallback_weights)
+        sl_marks = dict(fallback_marks)
+
+    sl_plan = compute_catastrophic_sl_plan(
+        sl_weights,
+        mark_prices=sl_marks,
+        daily_vols=daily_vols,
+        preset=preset,
+    )
+
+    cancelled_ok = 0
+    cancel_errors = 0
+    skipped_existing = 0
+    placed_ok = 0
+    placed_errors = 0
+
+    if not dry_run and not no_server_sl:
+        # 1. Cancel existing pending trigger algos one-by-one via POST /api/v1/trade/cancel-algo
+        try:
+            old_algos = client.get_pending_algo_orders("trigger")
+            if old_algos:
+                cancel_res = client.cancel_algo_orders(
+                    [{"instId": a.get("instId", ""), "algoId": a["algoId"]} for a in old_algos if a.get("algoId")]
+                )
+                for cr in cancel_res:
+                    if cr.get("ok"):
+                        cancelled_ok += 1
+                    else:
+                        cancel_errors += 1
+        except Exception:
+            cancel_errors += 1
+
+        # 2. Verify which instIds STILL hold a pending trigger algo so we NEVER stack duplicates
+        still_pending_insts = set()
+        try:
+            rem_algos = client.get_pending_algo_orders("trigger")
+            for a in rem_algos:
+                if a.get("instId"):
+                    still_pending_insts.add(str(a["instId"]))
+        except Exception:
+            pass
+
+        sl_by_coin = {leg["coin"]: leg for leg in sl_plan["legs"]}
+        for pos in live_pos:
+            if pos.inst_id in still_pending_insts:
+                skipped_existing += 1
+                continue
+            coin = inst_to_coin.get(pos.inst_id, pos.inst_id.replace("-USDT", ""))
+            leg = sl_by_coin.get(coin)
+            close_side = "sell" if pos.side_int == 1 else "buy"
+            if leg is not None:
+                trig = float(leg["trigger_price"])
+            else:
+                lev = max(1, leverage_for_coin(coin, preset))
+                safe_dist = min(0.08, 0.65 / lev)
+                trig = pos.mark_price * (1.0 - safe_dist if pos.side_int == 1 else 1.0 + safe_dist)
+            try:
+                client.place_catastrophic_trigger_sl(
+                    inst_id=pos.inst_id,
+                    side=close_side,
+                    contracts=pos.contracts,
+                    trigger_price=trig,
+                )
+                placed_ok += 1
+            except Exception:
+                placed_errors += 1
+
+    return {
+        "budget_dd_pct": sl_plan["budget_dd_pct"],
+        "shock_k": sl_plan["shock_k"],
+        "worst_simultaneous_loss_pct": sl_plan["worst_simultaneous_loss_pct"],
+        "n_legs": len(sl_plan["legs"]),
+        "cancelled_ok": cancelled_ok,
+        "cancel_errors": cancel_errors,
+        "skipped_existing": skipped_existing,
+        "placed_live": placed_ok,
+        "placed_errors": placed_errors,
+    }
 
 
 def main() -> None:
@@ -161,6 +394,14 @@ def main() -> None:
         state, current_equity=equity, initial_balance=init_bal, preset=preset, now_utc=now_utc
     )
 
+    # Track peak open notional per BloFin instId and credit a HyroTrader Trading Day ONLY upon close/flip (>= 5% E_0)
+    qual_closes_detected: List[str] = []
+    if not args.dry_run:
+        inst_weights_pre = {
+            p.inst_id: (p.notional_usd * p.side_int) / max(1e-6, init_bal) for p in positions
+        }
+        qual_closes_detected = update_qualifying_close_tracker(state, inst_weights_pre)
+
     # --- STEP 1: WATCHDOG ALWAYS RUNS FIRST (BOTH WATCHDOG AND H4 CYCLES) ---
     wd = evaluate_m15_watchdog(
         preset,
@@ -207,6 +448,7 @@ def main() -> None:
                 pass
             if positions:
                 report["orders"] = client.flatten_all_positions()
+                update_qualifying_close_tracker(state, {})
         state["day_locked"] = True
         if wd.lock_until_manual_reset:
             state["payout_locked"] = True
@@ -261,6 +503,38 @@ def main() -> None:
         return
 
     if args.cycle == "watchdog":
+        # Safeguard: if an Endgame BTC qualifying micro-trade is still open near 23:30+ UTC, close it before midnight
+        # so the closed trade settles on the current UTC day and officially counts as +1 HyroTrader Trading Day.
+        if (
+            not args.dry_run
+            and state.get("endgame_btc_opened_day") == state.get("current_utc_day")
+            and not state.get("had_qualifying_exposure_today", False)
+            and now_utc.hour == 23
+            and now_utc.minute >= 30
+        ):
+            btc_pos = next((p for p in positions if p.inst_id == "BTC-USDT" and p.contracts > 0), None)
+            if btc_pos is not None:
+                client.ensure_one_way_mode()
+                opp_side = "sell" if btc_pos.side_int == 1 else "buy"
+                try:
+                    res_close = client.place_order(
+                        inst_id="BTC-USDT",
+                        side=opp_side,
+                        contracts=btc_pos.contracts,
+                        order_type="market",
+                        reduce_only=True,
+                    )
+                    report["orders"] = [{"inst_id": "BTC-USDT", "side": opp_side, "contracts": btc_pos.contracts, "ok": True, "res": res_close}]
+                    rem_weights = {
+                        p.inst_id: (p.notional_usd * p.side_int) / max(1e-6, init_bal)
+                        for p in positions
+                        if p.inst_id != "BTC-USDT"
+                    }
+                    qual_closes_detected.extend(update_qualifying_close_tracker(state, rem_weights))
+                except Exception as exc:
+                    report["orders"] = [{"inst_id": "BTC-USDT", "ok": False, "error": str(exc)}]
+        if qual_closes_detected:
+            report["qualifying_closes"] = sorted(set(qual_closes_detected))
         state["last_action"] = "WATCHDOG_OK"
         state["last_equity_usd"] = round(equity, 4)
         state["last_run_utc"] = report["utc"]
@@ -297,9 +571,11 @@ def main() -> None:
     # Map current BloFin positions to weights on E_0 (fixed HyroTrader denominator)
     inst_to_coin = {v: k for k, v in panel["inst_map"].items()}
     cur_weights: Dict[str, float] = {}
+    pos_by_coin: Dict[str, OpenPosition] = {}
     for pos in positions:
         coin = inst_to_coin.get(pos.inst_id, pos.inst_id.replace("-USDT", ""))
         cur_weights[coin] = (pos.notional_usd * pos.side_int) / init_bal
+        pos_by_coin[coin] = pos
 
     # Check Endgame Qualifying Micro-Trade mode (target already hit, only qualifying days left)
     endgame_active = should_run_endgame_microtrade(
@@ -312,7 +588,18 @@ def main() -> None:
         btc_px = panel["mark_prices"].get("BTC", 0.0)
         micro = build_endgame_btc_microtrade(init_bal, btc_px)
         final_targets = {c: 0.0 for c in cur_weights}
-        final_targets["BTC"] = micro["target_weight"]
+        today_str = state.get("current_utc_day")
+        if state.get("had_qualifying_exposure_today", False):
+            # Already logged a closed qualifying trade today -> stay flat until UTC rollover
+            micro["phase"] = "WAIT_UTC_ROLLOVER"
+        elif abs(cur_weights.get("BTC", 0.0)) >= 0.05:
+            # Close the open 5.5% BTC micro-trade so it settles today & officially credits +1 Trading Day
+            micro["phase"] = "CLOSE_TO_CREDIT_DAY"
+        else:
+            # Open 5.5% BTC micro-trade (will be closed on next H4 or 23:30 UTC watchdog)
+            final_targets["BTC"] = micro["target_weight"]
+            state["endgame_btc_opened_day"] = today_str
+            micro["phase"] = "OPEN_QUALIFYING_MICROTRADE"
         report["endgame_microtrade"] = micro
         sig = {"port_vol_ann": 0.0, "lw_delta": 0.0, "regime": {"R_comp": 0.0, "r_norm": 0.5, "shock_mult": 1.0}}
         target_vol = 0.0
@@ -338,73 +625,21 @@ def main() -> None:
         )
         final_targets = apply_rebalance_buffer(raw_targets, cur_weights, buffer_frac=preset.rebal_buffer)
 
-    if any(abs(w) >= 0.05 for w in final_targets.values()):
-        state["had_qualifying_exposure_today"] = True
-
     if not args.dry_run:
         client.ensure_one_way_mode()
 
-    orders_plan: List[Dict[str, Any]] = []
-    batch_meta: List[Dict[str, Any]] = []
-    for coin, tw in sorted(final_targets.items()):
-        cw = cur_weights.get(coin, 0.0)
-        delta_w = tw - cw
-        if abs(delta_w) < 0.005:
-            continue
-        inst_id = panel["inst_map"].get(coin, hl_coin_to_blofin_inst(coin))
-        mark_px = panel["mark_prices"].get(coin, 0.0)
-        delta_usd = delta_w * init_bal
-        side = "buy" if delta_usd > 0 else "sell"
-        contracts = client.compute_contracts(inst_id, delta_usd, mark_px) if mark_px > 0 else 0.0
-        if contracts <= 0:
-            continue
-
-        lev = leverage_for_coin(coin, preset)
-        is_reduce = bool(abs(tw) < abs(cw) and tw * cw >= 0)
-        order_type = "market" if (args.execution_mode == "market" or endgame_active) else "post_only"
-        limit_px = None
-        if order_type == "post_only":
-            if not args.dry_run:
-                try:
-                    ob = client.get_orderbook_top(inst_id, size=5)
-                    limit_px = ob["best_bid"] if side == "buy" else ob["best_ask"]
-                except Exception:
-                    limit_px = mark_px
-            else:
-                limit_px = mark_px
-
-        payload = client.build_order_payload(
-            inst_id=inst_id,
-            side=side,
-            contracts=contracts,
-            order_type=order_type,
-            price=limit_px,
-            reduce_only=is_reduce,
-        )
-        order_rec: Dict[str, Any] = {
-            "coin": coin,
-            "inst_id": inst_id,
-            "side": side,
-            "order_type": order_type,
-            "leverage": lev,
-            "contracts": contracts,
-            "price": payload.get("price"),
-            "reduce_only": is_reduce,
-            "delta_usd": round(delta_usd, 2),
-            "target_w": round(tw, 4),
-            "status": "DRY_RUN",
-        }
-        if not args.dry_run:
-            client.ensure_leverage(inst_id, leverage=lev)
-            batch_meta.append({
-                "inst_id": inst_id,
-                "side": side,
-                "reduce_only": is_reduce,
-                "init_price": float(limit_px or mark_px),
-                "contracts": contracts,
-                "payload": payload,
-            })
-        orders_plan.append(order_rec)
+    orders_plan, batch_meta, submitted_recs = plan_rebalance_orders(
+        client=client,
+        preset=preset,
+        final_targets=final_targets,
+        cur_weights=cur_weights,
+        pos_by_coin=pos_by_coin,
+        panel=panel,
+        init_bal=init_bal,
+        execution_mode=args.execution_mode,
+        endgame_active=endgame_active,
+        dry_run=args.dry_run,
+    )
 
     chasing_summary: Dict[str, Any] = {}
     if not args.dry_run and batch_meta:
@@ -419,15 +654,27 @@ def main() -> None:
                 batch_res = chasing_summary.get("batch_res", [])
             else:
                 batch_res = client.place_batch_orders([m["payload"] for m in batch_meta])
-            for idx_o, rec in enumerate(orders_plan):
+            for idx_o, rec in enumerate(submitted_recs):
                 rec["status"] = "SUBMITTED_BATCH"
                 if isinstance(batch_res, list) and idx_o < len(batch_res):
                     rec["exchange_res"] = batch_res[idx_o]
             state["challenge_started"] = True
         except Exception as exc:
-            for rec in orders_plan:
+            for rec in submitted_recs:
                 rec["status"] = "BATCH_ERROR"
                 rec["error"] = str(exc)
+
+    # Refresh actual post-execution BloFin positions for qualifying-close tracking & BloFin-native SL sync
+    live_pos: List[OpenPosition] = []
+    if not args.dry_run:
+        try:
+            live_pos = client.get_positions()
+            live_inst_weights = {
+                p.inst_id: (p.notional_usd * p.side_int) / max(1e-6, init_bal) for p in live_pos
+            }
+            qual_closes_detected.extend(update_qualifying_close_tracker(state, live_inst_weights))
+        except Exception:
+            live_pos = list(positions)
 
     # --- STEP 3: CALIBRATE & SYNC SERVER-SIDE CATASTROPHIC TRIGGER STOP-LOSSES (BloFin order-algo) ---
     d1_cl = panel["d1_close"]
@@ -441,48 +688,18 @@ def main() -> None:
         else:
             daily_vols[c] = 0.04
 
-    sl_plan = compute_catastrophic_sl_plan(
-        final_targets,
-        mark_prices=panel["mark_prices"],
-        daily_vols=daily_vols,
+    sl_summary = sync_catastrophic_stop_losses(
+        client=client,
         preset=preset,
+        live_pos=live_pos,
+        inst_to_coin=inst_to_coin,
+        daily_vols=daily_vols,
+        init_bal=init_bal,
+        dry_run=args.dry_run,
+        no_server_sl=args.no_server_sl,
+        fallback_weights=final_targets,
+        fallback_marks=panel["mark_prices"],
     )
-    sl_placed: List[Dict[str, Any]] = []
-    if not args.dry_run and not args.no_server_sl:
-        # Cancel stale trigger algos and place fresh ones on actual live positions
-        try:
-            old_algos = client.get_pending_algo_orders("trigger")
-            if old_algos:
-                client.cancel_algo_orders([{"instId": a["instId"], "algoId": a["algoId"]} for a in old_algos if a.get("algoId")])
-        except Exception:
-            pass
-        try:
-            live_pos = client.get_positions()
-            sl_by_inst = {
-                panel["inst_map"].get(leg["coin"], hl_coin_to_blofin_inst(leg["coin"])): leg
-                for leg in sl_plan["legs"]
-            }
-            for pos in live_pos:
-                leg = sl_by_inst.get(pos.inst_id)
-                if leg is None:
-                    # Fallback 10% catastrophic SL for any residual position
-                    trig = pos.mark_price * (0.90 if pos.side_int == 1 else 1.10)
-                    close_side = "sell" if pos.side_int == 1 else "buy"
-                else:
-                    trig = leg["trigger_price"]
-                    close_side = "sell" if pos.side_int == 1 else "buy"
-                try:
-                    res_sl = client.place_catastrophic_trigger_sl(
-                        inst_id=pos.inst_id,
-                        side=close_side,
-                        contracts=pos.contracts,
-                        trigger_price=trig,
-                    )
-                    sl_placed.append({"inst_id": pos.inst_id, "trigger_price": trig, "ok": True, "res": res_sl})
-                except Exception as exc:
-                    sl_placed.append({"inst_id": pos.inst_id, "trigger_price": trig, "ok": False, "error": str(exc)})
-        except Exception:
-            pass
 
     gross_w = round(sum(abs(v) for v in final_targets.values()), 4)
     net_w = round(sum(final_targets.values()), 4)
@@ -499,15 +716,11 @@ def main() -> None:
         "est_margin_pct_e0": est_margin_pct,
         "net_exposure": net_w,
         "active_legs": sum(1 for v in final_targets.values() if abs(v) > 0),
+        "live_positions_after": len(live_pos) if not args.dry_run else None,
+        "qualifying_closes": sorted(set(qual_closes_detected)) if qual_closes_detected else [],
         "orders": orders_plan,
         "chasing_summary": {k: v for k, v in chasing_summary.items() if k != "batch_res"} if chasing_summary else None,
-        "catastrophic_sl_plan": {
-            "budget_dd_pct": sl_plan["budget_dd_pct"],
-            "shock_k": sl_plan["shock_k"],
-            "worst_simultaneous_loss_pct": sl_plan["worst_simultaneous_loss_pct"],
-            "n_legs": len(sl_plan["legs"]),
-            "placed_live": len(sl_placed),
-        },
+        "catastrophic_sl_plan": sl_summary,
     })
 
     state["last_action"] = "ENDGAME_MICROTRADE" if endgame_active else "H4_REBALANCE"

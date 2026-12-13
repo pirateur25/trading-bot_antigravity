@@ -9,8 +9,8 @@ from typing import Dict, Optional
 import numpy as np
 import pytest
 
-from hyro_acrypto3_bot.blofin_client import BloFinV1Client, InstrumentSpec, round_step
-from hyro_acrypto3_bot.config import PRESETS, hl_coin_to_blofin_inst, leverage_for_coin
+from hyro_acrypto3_bot.blofin_client import BloFinV1Client, InstrumentSpec, OpenPosition, round_step
+from hyro_acrypto3_bot.config import PRESETS, hl_coin_to_blofin_inst, leg_cap_for_coin, leverage_for_coin
 from hyro_acrypto3_bot.prop_risk import (
     apply_rebalance_buffer,
     build_endgame_btc_microtrade,
@@ -21,7 +21,9 @@ from hyro_acrypto3_bot.prop_risk import (
     rollover_utc_day_state,
     scale_and_cap_weights,
     should_run_endgame_microtrade,
+    update_qualifying_close_tracker,
 )
+from hyro_acrypto3_bot.run_bot import plan_rebalance_orders, sync_catastrophic_stop_losses
 from hyro_acrypto3_bot.signal_engine import compute_acrypto3_unit_weights
 from hyro_acrypto3_bot.ws_watchdog import (
     WSWatchdogEngine,
@@ -206,9 +208,9 @@ def test_v3_truncated_browne_and_endgame_microtrade() -> None:
 def test_v3_funded_cppi_express_payout_leverage_and_gross_cap() -> None:
     pf = PRESETS["CFG_V3_FUNDED_2STEP_CPPI"]
     assert pf.gross_cap == 1.75
-    assert leverage_for_coin("BTC", pf) == 15
-    assert leverage_for_coin("ETH", pf) == 15
-    assert leverage_for_coin("AAVE", pf) == 10
+    assert leverage_for_coin("BTC", pf) == 8
+    assert leverage_for_coin("ETH", pf) == 8
+    assert leverage_for_coin("AAVE", pf) == 5
 
     # Grossman-Zhou CPPI contracts sharply in drawdown and expands mildly in profit
     v_0 = compute_target_vol(pf, eq_rel=0.0, counted_rel=0.0, r_norm=0.5, qual_days=0, first_payout_done=True)
@@ -506,6 +508,264 @@ def test_blofin_get_retries_six_times_and_order_post_no_timeout_retry(monkeypatc
     with pytest.raises(RuntimeError, match="timed out"):
         cli.place_order(inst_id="BTC-USDT", side="buy", contracts=1.0, order_type="market")
     assert calls["post_order"] == 1  # Jamais de retry aveugle sur POST order après read timeout !
+
+
+def test_bug1_isolated_leverage_liquidation_safe_sl_and_margin_cap() -> None:
+    p1 = PRESETS["CFG_V3_2STEP_P1"]
+    assert leverage_for_coin("BTC", p1) == 8
+    assert leverage_for_coin("MON", p1) == 5
+
+    # Even with extreme 12% daily vol & tiny weights (k_shock=3.5), SL MUST stay strictly below isolated liquidation!
+    plan = compute_catastrophic_sl_plan(
+        {"BTC": -0.04, "MON": -0.04, "ENA": -0.04},
+        mark_prices={"BTC": 47000.0, "MON": 0.007, "ENA": 0.10},
+        daily_vols={"BTC": 0.12, "MON": 0.12, "ENA": 0.12},
+        preset=p1,
+    )
+    for leg in plan["legs"]:
+        lev = leg["leverage"]
+        approx_liq_pct = (1.0 / lev - 0.005) * 100.0  # ~12.0% at 8x, ~19.5% at 5x
+        assert leg["sl_dist_pct"] <= (0.65 / lev) * 100.0 + 0.05
+        assert leg["sl_dist_pct"] < approx_liq_pct - 3.5
+
+    # Margin cap <= 22% E_0 (under HyroTrader 25% funded rule) holds even at aggressive target vol
+    pf = PRESETS["CFG_V3_FUNDED_2STEP_CPPI"]
+    w_unit = {c: 0.20 for c in ["BTC", "ETH", "SOL", "XRP", "BNB", "LTC", "LINK", "ADA", "AVAX", "AAVE"]}
+    w_capped = scale_and_cap_weights(w_unit, port_vol_ann=0.10, target_vol_ann=0.80, preset=pf)
+    est_margin = sum(abs(v) / leverage_for_coin(c, pf) for c, v in w_capped.items())
+    assert est_margin <= pf.max_margin_frac + 1e-4
+
+
+def test_bug2_zombie_and_dust_positions_always_closed() -> None:
+    p1 = PRESETS["CFG_V3_2STEP_P1"]
+
+    def mock_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        if "instruments" in url:
+            return json.dumps({
+                "code": "0",
+                "data": [
+                    {"instId": "MON-USDT", "state": "live", "contractValue": "1", "minSize": "1", "lotSize": "1", "tickSize": "0.00001", "maxLeverage": "50"},
+                    {"instId": "SUI-USDT", "state": "live", "contractValue": "1", "minSize": "1", "lotSize": "1", "tickSize": "0.0001", "maxLeverage": "50"},
+                ],
+            }).encode("utf-8")
+        if "books" in url and "MON-USDT" in url:
+            return json.dumps({"code": "0", "data": [{"bids": [["0.00678", "100"]], "asks": [["0.00680", "100"]]}]}).encode("utf-8")
+        if "books" in url and "SUI-USDT" in url:
+            return json.dumps({"code": "0", "data": [{"bids": [["0.5790", "100"]], "asks": [["0.5795", "100"]]}]}).encode("utf-8")
+        return json.dumps({"code": "0", "data": []}).encode("utf-8")
+
+    cli = BloFinV1Client("k", "s", "p", env="demo", transport=mock_transport)
+    # MON dropped out of Top-20 (NOT in panel["mark_prices"]!), SUI is $0.58 dust (< 0.005 weight)
+    pos_mon = OpenPosition("MON-USDT", "short", -1, 174520.0, 174520.0, 0.00749, 0.00679, 1184.99, 120.46)
+    pos_sui = OpenPosition("SUI-USDT", "short", -1, 1.0, 1.0, 0.5913, 0.5793, 0.58, 0.01)
+    orders_plan, batch_meta, submitted_recs = plan_rebalance_orders(
+        client=cli,
+        preset=p1,
+        final_targets={"MON": 0.0, "SUI": 0.0},
+        cur_weights={"MON": -0.1185, "SUI": -0.000058},
+        pos_by_coin={"MON": pos_mon, "SUI": pos_sui},
+        panel={"inst_map": {"BTC": "BTC-USDT"}, "mark_prices": {"BTC": 47000.0}},  # Neither MON nor SUI in Top-20!
+        init_bal=10000.0,
+        execution_mode="post_only",
+        endgame_active=False,
+        dry_run=False,
+    )
+    by_inst = {o["inst_id"]: o for o in orders_plan}
+    assert "MON-USDT" in by_inst and by_inst["MON-USDT"]["contracts"] == 174520.0
+    assert by_inst["MON-USDT"]["side"] == "buy" and by_inst["MON-USDT"]["reduce_only"] is True
+    assert "SUI-USDT" in by_inst and by_inst["SUI-USDT"]["contracts"] == 1.0
+    assert by_inst["SUI-USDT"]["side"] == "buy" and by_inst["SUI-USDT"]["reduce_only"] is True
+    assert len(batch_meta) == 2 and len(submitted_recs) == 2
+
+
+def test_bug3_blofin_native_sizing_price_divergence_and_whitelist_cap() -> None:
+    p1 = PRESETS["CFG_V3_2STEP_P1"]
+    # Whitelist cap: only majors (25%) and established large-caps (10%) exceed 4.5% E_0
+    assert leg_cap_for_coin("BTC", p1) == 0.25
+    assert leg_cap_for_coin("LINK", p1) == 0.10
+    assert leg_cap_for_coin("MON", p1) == 0.045
+    assert leg_cap_for_coin("FET", p1) == 0.045
+    assert leg_cap_for_coin("XPL", p1) == 0.045
+    assert leg_cap_for_coin("DOGE", p1) == 0.045
+
+    w_capped = scale_and_cap_weights(
+        {"BTC": 0.30, "LINK": 0.25, "MON": -0.35, "FET": -0.30, "XPL": -0.25},
+        port_vol_ann=0.20,
+        target_vol_ann=0.40,
+        preset=p1,
+    )
+    assert abs(w_capped.get("MON", 0.0)) <= 0.045 + 1e-6
+    assert abs(w_capped.get("FET", 0.0)) <= 0.045 + 1e-6
+    assert abs(w_capped.get("XPL", 0.0)) <= 0.045 + 1e-6
+    assert abs(w_capped.get("LINK", 0.0)) <= 0.10 + 1e-6
+
+    # BloFin-native pricing + 25% divergence guard
+    def mock_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        if "instruments" in url:
+            return json.dumps({
+                "code": "0",
+                "data": [
+                    {"instId": "MON-USDT", "state": "live", "contractValue": "1", "minSize": "1", "lotSize": "1", "tickSize": "0.00001", "maxLeverage": "50"},
+                    {"instId": "ETH-USDT", "state": "live", "contractValue": "0.01", "minSize": "1", "lotSize": "1", "tickSize": "0.01", "maxLeverage": "100"},
+                ],
+            }).encode("utf-8")
+        if "books" in url and "MON-USDT" in url:
+            # BloFin Demo price is 6x higher than HL (0.0075 vs 0.00125) -> MUST SKIP!
+            return json.dumps({"code": "0", "data": [{"bids": [["0.00749", "100"]], "asks": [["0.00751", "100"]]}]}).encode("utf-8")
+        if "books" in url and "ETH-USDT" in url:
+            # BloFin ETH is $2,000 while HL ETH is $1,800 (+11.1% < 25%) -> sized with BloFin $2,000, NOT $1,800!
+            return json.dumps({"code": "0", "data": [{"bids": [["1999.0", "10"]], "asks": [["2001.0", "10"]]}]}).encode("utf-8")
+        return json.dumps({"code": "0", "data": []}).encode("utf-8")
+
+    cli = BloFinV1Client("k", "s", "p", env="demo", transport=mock_transport)
+    orders_plan, batch_meta, submitted_recs = plan_rebalance_orders(
+        client=cli,
+        preset=p1,
+        final_targets={"MON": -0.04, "ETH": 0.10},
+        cur_weights={},
+        pos_by_coin={},
+        panel={"inst_map": {"MON": "MON-USDT", "ETH": "ETH-USDT"}, "mark_prices": {"MON": 0.00125, "ETH": 1800.0}},
+        init_bal=10000.0,
+        execution_mode="post_only",
+        endgame_active=False,
+        dry_run=False,
+    )
+    by_coin = {o["coin"]: o for o in orders_plan}
+    assert by_coin["MON"]["status"] == "SKIPPED_PRICE_DIVERGENCE"
+    assert len(batch_meta) == 1 and len(submitted_recs) == 1
+    # $1,000 at BloFin $2,000 = 0.50 ETH = 50 contracts (NOT 55 contracts from HL $1,800!)
+    assert by_coin["ETH"]["contracts"] == 50.0
+
+
+def test_bug4_cancel_algo_singular_endpoint_and_no_sl_stacking(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hyro_acrypto3_bot.blofin_client as bc
+
+    monkeypatch.setattr(bc.time, "sleep", lambda _s: None)
+    calls = []
+    pending_calls = {"n": 0}
+
+    def mock_transport(method: str, url: str, headers: Dict[str, str], body: Optional[bytes], timeout: int) -> bytes:
+        parsed_body = json.loads(body.decode("utf-8")) if body else None
+        calls.append((method, url, parsed_body))
+        if "instruments" in url:
+            return json.dumps({
+                "code": "0",
+                "data": [
+                    {"instId": "BTC-USDT", "state": "live", "contractValue": "0.001", "minSize": "1", "lotSize": "1", "tickSize": "0.1", "maxLeverage": "100"},
+                    {"instId": "UNI-USDT", "state": "live", "contractValue": "1", "minSize": "1", "lotSize": "1", "tickSize": "0.001", "maxLeverage": "50"},
+                ],
+            }).encode("utf-8")
+        if "orders-algo-pending" in url:
+            pending_calls["n"] += 1
+            if pending_calls["n"] == 1:
+                return json.dumps({
+                    "code": "0",
+                    "data": [
+                        {"instId": "BTC-USDT", "algoId": "a_btc_old"},
+                        {"instId": "UNI-USDT", "algoId": "a_uni_stuck"},
+                    ],
+                }).encode("utf-8")
+            # After cancel attempt, BTC is gone but UNI is still pending (simulated cancel glitch)
+            return json.dumps({"code": "0", "data": [{"instId": "UNI-USDT", "algoId": "a_uni_stuck"}]}).encode("utf-8")
+        if url.endswith("/api/v1/trade/cancel-algo"):
+            assert isinstance(parsed_body, dict) and "algoId" in parsed_body
+            if parsed_body["algoId"] == "a_uni_stuck":
+                return json.dumps({"code": "152001", "msg": "busy"}).encode("utf-8")
+            return json.dumps({"code": "0", "data": {"algoId": parsed_body["algoId"]}}).encode("utf-8")
+        if url.endswith("/api/v1/trade/order-algo"):
+            return json.dumps({"code": "0", "data": {"algoId": "a_new"}}).encode("utf-8")
+        return json.dumps({"code": "0", "data": []}).encode("utf-8")
+
+    cli = BloFinV1Client("k", "s", "p", env="demo", transport=mock_transport)
+    live_pos = [
+        OpenPosition("BTC-USDT", "short", -1, 10.0, 0.01, 47000.0, 48000.0, 480.0, -10.0),
+        OpenPosition("UNI-USDT", "short", -1, 15.0, 15.0, 4.0, 4.0, 60.0, 0.0),
+    ]
+    summary = sync_catastrophic_stop_losses(
+        client=cli,
+        preset=PRESETS["CFG_V3_2STEP_P1"],
+        live_pos=live_pos,
+        inst_to_coin={"BTC-USDT": "BTC", "UNI-USDT": "UNI"},
+        daily_vols={"BTC": 0.04, "UNI": 0.08},
+        init_bal=10000.0,
+        dry_run=False,
+        no_server_sl=False,
+        fallback_weights={},
+        fallback_marks={"BTC": 99999.0},  # Intentionally wrong HL price to verify BloFin mark (48000) is used!
+    )
+    assert not any("cancel-algos" in u for _, u, _ in calls)  # NEVER plural /cancel-algos!
+    cancel_calls = [b for _, u, b in calls if u.endswith("/api/v1/trade/cancel-algo")]
+    assert len(cancel_calls) == 2
+    assert summary["cancelled_ok"] == 1 and summary["cancel_errors"] == 1
+    assert summary["skipped_existing"] == 1  # UNI NOT stacked!
+    assert summary["placed_live"] == 1       # Only BTC placed fresh!
+
+    # Verify BTC SL was anchored to BloFin markPrice=48000 (NOT HL 99999!) and inside 8x liq safety cap (<= 8.125%)
+    placed_payloads = [b for _, u, b in calls if u.endswith("/api/v1/trade/order-algo")]
+    assert len(placed_payloads) == 1 and placed_payloads[0]["instId"] == "BTC-USDT"
+    trig_px = float(placed_payloads[0]["triggerPrice"])
+    assert 48000.0 < trig_px <= 48000.0 * (1.0 + 0.65 / 8.0 + 0.001)
+
+
+def test_bug5_qualifying_days_only_on_close_replays_free_trial() -> None:
+    p1 = PRESETS["CFG_V3_2STEP_P1"]
+    state = {
+        "current_utc_day": "2026-12-06",
+        "day_start_equity": 10000.0,
+        "counted_profit_rel": 0.0,
+        "qualifying_days": 0,
+        "day_locked": False,
+        "soft_trimmed_today": False,
+        "had_qualifying_exposure_today": False,
+        "open_peak_notional_frac": {},
+    }
+    # Dec 6-8: BTC 5.7% held OPEN -> MUST NOT credit any trading day yet
+    assert update_qualifying_close_tracker(state, {"BTC-USDT": -0.057, "ADA-USDT": 0.01}) == []
+    for d in (7, 8, 9):
+        state = rollover_utc_day_state(
+            state, current_equity=9950.0, initial_balance=10000.0, preset=p1,
+            now_utc=datetime(2026, 12, d, 0, 5, tzinfo=timezone.utc),
+        )
+    assert state["qualifying_days"] == 0
+
+    # Dec 9: BTC 5.7% closes -> credits Day 1 on rollover to Dec 10!
+    assert update_qualifying_close_tracker(state, {"ADA-USDT": 0.01}) == ["BTC-USDT"]
+    state = rollover_utc_day_state(
+        state, current_equity=9900.0, initial_balance=10000.0, preset=p1,
+        now_utc=datetime(2026, 12, 10, 0, 5, tzinfo=timezone.utc),
+    )
+    assert state["qualifying_days"] == 1
+
+    # Dec 10: small 2% trade opens & closes -> NOT >= 5% -> stays at 1
+    assert update_qualifying_close_tracker(state, {"SOL-USDT": -0.02}) == []
+    assert update_qualifying_close_tracker(state, {}) == []
+    state = rollover_utc_day_state(
+        state, current_equity=9920.0, initial_balance=10000.0, preset=p1,
+        now_utc=datetime(2026, 12, 11, 0, 5, tzinfo=timezone.utc),
+    )
+    assert state["qualifying_days"] == 1
+
+    # Dec 11: ETH 7.9% opens & closes -> Day 2 on rollover to Dec 12!
+    assert update_qualifying_close_tracker(state, {"ETH-USDT": -0.079, "XPL-USDT": -0.078}) == []
+    assert update_qualifying_close_tracker(state, {"XPL-USDT": -0.078}) == ["ETH-USDT"]
+    state = rollover_utc_day_state(
+        state, current_equity=9960.0, initial_balance=10000.0, preset=p1,
+        now_utc=datetime(2026, 12, 12, 0, 5, tzinfo=timezone.utc),
+    )
+    assert state["qualifying_days"] == 2
+
+    # Dec 12: XPL 7.8% closes -> Day 3 on rollover to Dec 13!
+    assert update_qualifying_close_tracker(state, {"MON-USDT": -0.044}) == ["XPL-USDT"]
+    state = rollover_utc_day_state(
+        state, current_equity=9900.0, initial_balance=10000.0, preset=p1,
+        now_utc=datetime(2026, 12, 13, 0, 5, tzinfo=timezone.utc),
+    )
+    assert state["qualifying_days"] == 3
+
+    # Sign flip on a >= 5% position also counts as a close!
+    assert update_qualifying_close_tracker(state, {"BTC-USDT": 0.055}) == []
+    assert update_qualifying_close_tracker(state, {"BTC-USDT": -0.055}) == ["BTC-USDT"]
+    assert state["had_qualifying_exposure_today"] is True
 
 
 
