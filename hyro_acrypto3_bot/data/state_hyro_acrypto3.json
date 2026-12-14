@@ -1,5 +1,5 @@
 {
-  "challenge_started": false,
+  "challenge_started": true,
   "counted_profit_rel": 0.0,
   "current_utc_day": "2026-12-14",
   "day_locked": false,
@@ -8,10 +8,43 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
+  "last_action": "H4_REBALANCE",
   "last_equity_usd": 10000.0,
-  "last_run_utc": "2026-12-14T00:01:24Z",
-  "open_peak_notional_frac": {},
+  "last_run_utc": "2026-12-14T00:04:38Z",
+  "open_peak_notional_frac": {
+    "AAVE-USDT": {
+      "peak_w": 0.021611,
+      "sign": 1
+    },
+    "DOGE-USDT": {
+      "peak_w": 0.014383,
+      "sign": 1
+    },
+    "LTC-USDT": {
+      "peak_w": 0.047532,
+      "sign": 1
+    },
+    "MON-USDT": {
+      "peak_w": 0.04508,
+      "sign": -1
+    },
+    "NEAR-USDT": {
+      "peak_w": 0.009043,
+      "sign": -1
+    },
+    "STRK-USDT": {
+      "peak_w": 0.008838,
+      "sign": 1
+    },
+    "XPL-USDT": {
+      "peak_w": 0.011514,
+      "sign": -1
+    },
+    "XRP-USDT": {
+      "peak_w": 0.007077,
+      "sign": 1
+    }
+  },
   "payout_locked": false,
   "preset": "CFG_V3_2STEP_P1",
   "qualifying_days": 0,
