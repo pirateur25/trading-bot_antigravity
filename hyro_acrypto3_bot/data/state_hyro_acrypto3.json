@@ -8,9 +8,9 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9978.0734,
-  "last_run_utc": "2026-12-14T12:01:27Z",
+  "last_action": "H4_REBALANCE",
+  "last_equity_usd": 9974.0007,
+  "last_run_utc": "2026-12-14T12:04:33Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.021914,
@@ -44,6 +44,10 @@
       "peak_w": 0.009438,
       "sign": 1
     },
+    "TAO-USDT": {
+      "peak_w": 0.007693,
+      "sign": -1
+    },
     "TRUMP-USDT": {
       "peak_w": 0.015034,
       "sign": 1
@@ -51,6 +55,10 @@
     "UNI-USDT": {
       "peak_w": 0.006054,
       "sign": -1
+    },
+    "WLFI-USDT": {
+      "peak_w": 0.008428,
+      "sign": 1
     },
     "XMR-USDT": {
       "peak_w": 0.013874,
