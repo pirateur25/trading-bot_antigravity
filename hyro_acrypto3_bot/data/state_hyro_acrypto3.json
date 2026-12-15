@@ -8,13 +8,17 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9968.0974,
-  "last_run_utc": "2026-12-15T00:01:25Z",
+  "last_action": "H4_REBALANCE",
+  "last_equity_usd": 9973.4026,
+  "last_run_utc": "2026-12-15T00:04:32Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.020211,
       "sign": 1
+    },
+    "BNB-USDT": {
+      "peak_w": 0.00786,
+      "sign": -1
     },
     "BTC-USDT": {
       "peak_w": 0.019039,
@@ -22,6 +26,10 @@
     },
     "DOGE-USDT": {
       "peak_w": 0.01452,
+      "sign": 1
+    },
+    "ETH-USDT": {
+      "peak_w": 0.005685,
       "sign": 1
     },
     "LTC-USDT": {
@@ -37,7 +45,7 @@
       "sign": -1
     },
     "SOL-USDT": {
-      "peak_w": 0.006944,
+      "peak_w": 0.01605,
       "sign": -1
     },
     "STRK-USDT": {
@@ -45,32 +53,28 @@
       "sign": 1
     },
     "TAO-USDT": {
-      "peak_w": 0.008112,
+      "peak_w": 0.016737,
       "sign": -1
     },
     "TRUMP-USDT": {
-      "peak_w": 0.015034,
+      "peak_w": 0.020137,
       "sign": 1
     },
     "UNI-USDT": {
       "peak_w": 0.006054,
       "sign": -1
     },
-    "WLFI-USDT": {
-      "peak_w": 0.00845,
-      "sign": 1
-    },
     "XMR-USDT": {
       "peak_w": 0.013874,
-      "sign": -1
-    },
-    "XPL-USDT": {
-      "peak_w": 0.011955,
       "sign": -1
     },
     "XRP-USDT": {
       "peak_w": 0.007111,
       "sign": 1
+    },
+    "ZEC-USDT": {
+      "peak_w": 0.00635,
+      "sign": -1
     }
   },
   "payout_locked": false,
