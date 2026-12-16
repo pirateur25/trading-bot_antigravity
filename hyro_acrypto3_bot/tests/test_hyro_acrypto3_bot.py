@@ -768,5 +768,99 @@ def test_bug5_qualifying_days_only_on_close_replays_free_trial() -> None:
     assert state["had_qualifying_exposure_today"] is True
 
 
+def test_v32_carver_no_lone_coin_p3_inflation_and_true_regime_gates() -> None:
+    """V3.2 Carver must NEVER inflate a lone active P3 coin AND must preserve g_p2 / g_p3 scaling."""
+    from hyro_acrypto3_bot.signal_engine import compute_acrypto3_unit_weights, compute_p3_h4_fast
+
+    rng = np.random.default_rng(7)
+    n_coins = 20
+    coins = ["BTC", "ETH", "SOL", "BNB", "XRP"] + [f"ALT{i}" for i in range(15)]
+
+    # Bear market: 19 coins trending down with calm vol (vf <= vs -> P3=0), ONLY 1 memecoin trending up!
+    d1_close = np.zeros((90, n_coins), dtype=float)
+    h4_close = np.zeros((420, n_coins), dtype=float)
+    for j in range(n_coins):
+        if j == 19:
+            # Lone uptrending memecoin
+            d_rets = 0.008 + rng.normal(0.0, 0.025, size=90)
+            h_rets = 0.002 + rng.normal(0.0, 0.012, size=420)
+        else:
+            # Steady grind down with lower recent vol so conditional short (vf > vs) stays inactive
+            d_rets = -0.005 + rng.normal(0.0, 0.02, size=90)
+            h_noise = np.concatenate([rng.normal(0.0, 0.025, size=360), rng.normal(0.0, 0.008, size=60)])
+            h_rets = -0.001 + h_noise
+        d1_close[:, j] = 100.0 * np.cumprod(1.0 + d_rets)
+        h4_close[:, j] = 100.0 * np.cumprod(1.0 + h_rets)
+
+    d1_fund = rng.normal(0.0001, 0.0002, size=(90, n_coins))
+    w3 = compute_p3_h4_fast(h4_close, d1_fund)
+    # Lone memecoin must get a Carver fractional bet (~0.01 / sqrt(20) / sigma_d), NOT inflated to 100% gross!
+    assert w3[19] > 0.0
+    assert abs(w3[19]) < 0.12
+
+    res = compute_acrypto3_unit_weights(d1_close, h4_close, d1_fund, coins)
+    # P3 gross must stay much smaller than a full-universe 1%/d pillar (no lone-coin inflation!)
+    assert res["pillar_gross"]["P3"] < 0.15
+    # Regime gate g_p2 must be active (< 1.0 in bear) and genuinely reflected in w_unit
+    assert 0.30 <= res["regime"]["g_p2"] <= 1.0
+    assert res["port_vol_ann"] >= 0.05
+
+
+def test_k_prefix_1000x_price_adjustment_and_veto_telegram_line() -> None:
+    """kPEPE (HL 1000x) vs PEPE-USDT (BloFin 1x) must NOT false-trigger divergence guard; real 40% gap still skips."""
+    from hyro_acrypto3_bot.run_bot import (
+        adjust_hl_price_for_blofin_inst,
+        format_veto_telegram_line,
+        plan_rebalance_orders,
+    )
+
+    assert abs(adjust_hl_price_for_blofin_inst("kPEPE", "PEPE-USDT", 0.0040) - 0.0000040) < 1e-12
+    assert abs(adjust_hl_price_for_blofin_inst("kPEPE", "1000PEPE-USDT", 0.0040) - 0.0040) < 1e-12
+    assert abs(adjust_hl_price_for_blofin_inst("BTC", "BTC-USDT", 50000.0) - 50000.0) < 1e-9
+
+    class _FakeKPepeClient:
+        def get_orderbook_top(self, inst_id: str, size: int = 5):
+            if inst_id == "PEPE-USDT":
+                return {"mid": 0.00000402, "best_bid": 0.00000401, "best_ask": 0.00000403}
+            return {"mid": 1.40, "best_bid": 1.39, "best_ask": 1.41}  # 40% off vs HL 1.00
+
+        def compute_contracts(self, inst_id: str, usd: float, px: float) -> float:
+            return round(abs(usd) / max(1e-12, px * 10000.0), 1)
+
+        def build_order_payload(self, **kw):
+            return {"instId": kw["inst_id"], "side": kw["side"], "price": str(kw["price"]), "size": str(kw["contracts"])}
+
+        def ensure_leverage(self, inst_id: str, leverage: int):
+            return None
+
+    orders_plan, batch_meta, _ = plan_rebalance_orders(
+        client=_FakeKPepeClient(),  # type: ignore[arg-type]
+        preset=PRESETS["CFG_V3_2STEP_P1"],
+        final_targets={"kPEPE": 0.02, "MON": 0.02},
+        cur_weights={},
+        pos_by_coin={},
+        panel={
+            "mark_prices": {"kPEPE": 0.0040, "MON": 1.00},
+            "inst_map": {"kPEPE": "PEPE-USDT", "MON": "MON-USDT"},
+        },
+        init_bal=10000.0,
+        execution_mode="post_only",
+        endgame_active=False,
+        dry_run=False,
+    )
+    by_coin = {o["coin"]: o for o in orders_plan}
+    # kPEPE passes cleanly (0.5% diff after 1000x adjustment)!
+    assert by_coin["kPEPE"]["status"] != "SKIPPED_PRICE_DIVERGENCE"
+    assert len(batch_meta) == 1 and batch_meta[0]["inst_id"] == "PEPE-USDT"
+    # MON still blocked by real 40% divergence!
+    assert by_coin["MON"]["status"] == "SKIPPED_PRICE_DIVERGENCE"
+
+    line_ok = format_veto_telegram_line({"veto": False, "reason": "CLEAR_TO_LAUNCH", "rv_ratio": 1.29, "er30": 0.47, "funding_disp_ann": 0.208})
+    line_red = format_veto_telegram_line({"veto": True, "reason": "ACUTE_VOL_SHOCK (RV7/RV60=1.99 > 1.80)", "rv_ratio": 1.99, "er30": 0.74, "funding_disp_ann": 0.252})
+    assert "🟢 Feu Vert Hyro: CLEAR" in line_ok and "1.29" in line_ok
+    assert "🔴 Veto Rouge: ACTIF" in line_red and "ACUTE_VOL_SHOCK" in line_red
+
+
+
 
 

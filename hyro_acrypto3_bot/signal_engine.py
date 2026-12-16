@@ -1,9 +1,9 @@
-"""A_Crypto3_H4 Top-20 Signal Engine (NumPy-only, zero pandas, exact Report 43 math).
+"""A_Crypto3_H4 Top-20 Signal Engine V3.2 Carver (NumPy-only, zero pandas).
 
 Three orthogonal alpha pillars combined with Ledoit-Wolf Constant-Correlation 60d covariance:
-  - P1_Carry_XS (D1) : Dollar-neutral cross-sectional funding carry (L=10d, 1/vol20, disp brake)
-  - P2_ResMom_DM (D1): 60d Vasicek beta residual momentum (21d ex t-1), beta+dollar neutral, DM brake
-  - P3_H4_Fast (H4)  : Multi-EMA (12-36, 24-72, 48-144 H4) + 1/sigma^2 + Kaufman ER & RV7/RV60 gate
+  - P1_Carry_XS (D1) : Dollar-neutral cross-sectional funding carry (L=10d, 1/vol20, disp brake <15%)
+  - P2_ResMom_DM (D1): 60d Vasicek beta residual momentum (21d ex t-1), beta+dollar neutral, DM brake g_p2
+  - P3_H4_Fast (H4)  : Multi-EMA (12-36, 24-72, 48-144 H4) + Carver 1/sigma_d / sqrt(N) + cap min(1, 1%/v3) * g_p3
 """
 
 from __future__ import annotations
@@ -251,13 +251,14 @@ def compute_p2_resmom_dm(d1_close: np.ndarray, coins: List[str]) -> np.ndarray:
 
 
 def compute_p3_h4_fast(h4_close: np.ndarray, d1_funding: np.ndarray) -> np.ndarray:
-    """P3: Multi-EMA (12-36, 24-72, 48-144 H4) + 1/vol^2 + funding brake + conditional short."""
+    """P3 V3.2 Carver: Multi-EMA (12-36, 24-72, 48-144 H4) + 1/sigma_d + fixed budget 0.01/sqrt(N_univ)."""
     n_assets = h4_close.shape[1]
     out = np.zeros(n_assets, dtype=float)
     if n_assets == 0 or h4_close.shape[0] < 160:
         return out
     ret = _pct_change(h4_close)
-    vol20 = np.clip(np.nanstd(ret[-60:], axis=0, ddof=1), 0.004, None)
+    # Daily-scale volatility from H4 returns (sqrt(6) factor for coherent D1 scale with LW-CC 60d)
+    vol_d = np.clip(np.nanstd(ret[-60:], axis=0, ddof=1) * math.sqrt(6.0), 0.01, None)
     vol_f = np.nanstd(ret[-30:], axis=0, ddof=1)
     vol_s = np.nanstd(ret[-min(180, ret.shape[0] - 1):], axis=0, ddof=1)
     std_p = np.nanstd(h4_close[-120:], axis=0, ddof=1)
@@ -275,27 +276,28 @@ def compute_p3_h4_fast(h4_close: np.ndarray, d1_funding: np.ndarray) -> np.ndarr
     S = sig_sum / 3.0
     f7_ann = np.nanmean(d1_funding[-7:], axis=0) * 365.0 if d1_funding.shape[0] >= 5 else np.zeros(n_assets)
 
-    w_raw = np.zeros(n_assets, dtype=float)
+    # Carver independent-bet sizing (0 free params): u_i = sv_i / sigma_d_i, fixed budget 0.01 / sqrt(N_univ).
+    # If only 1 altcoin triggers in bear/range, P3 naturally stays ~95% cash instead of inflating that coin.
+    u_raw = np.zeros(n_assets, dtype=float)
     for j in range(n_assets):
         sv = float(S[j])
-        v20 = float(vol20[j]) if not np.isnan(vol20[j]) else 0.02
-        vf = float(vol_f[j]) if not np.isnan(vol_f[j]) else v20
-        vs = float(vol_s[j]) if not np.isnan(vol_s[j]) else v20
+        vd = float(vol_d[j]) if not np.isnan(vol_d[j]) else 0.04
+        vf = float(vol_f[j]) if not np.isnan(vol_f[j]) else vd / math.sqrt(6.0)
+        vs = float(vol_s[j]) if not np.isnan(vol_s[j]) else vd / math.sqrt(6.0)
         if sv > 0.0:
-            wt = sv / (v20 ** 2)
+            wt = sv / vd
             if not np.isnan(f7_ann[j]) and float(f7_ann[j]) > 0.40:
                 wt *= 0.5
-            w_raw[j] = wt
+            u_raw[j] = wt
         elif sv < -0.35 and vf > vs:
-            w_raw[j] = sv / (v20 ** 2)
+            u_raw[j] = sv / vd
 
-    est_v = math.sqrt(float(np.sum((w_raw * np.nan_to_num(vol20, nan=0.02)) ** 2)))
-    if est_v > 1e-12:
-        w = w_raw * ((0.01 / math.sqrt(6.0)) / est_v)
-        g = float(np.sum(np.abs(w)))
-        if g > 2.0:
-            w = w * (2.0 / g)
-        out = w
+    v_ref = math.sqrt(max(1.0, float(n_assets)))
+    w = u_raw * (0.01 / v_ref)
+    g = float(np.sum(np.abs(w)))
+    if g > 2.0:
+        w = w * (2.0 / g)
+    out = w
     return out
 
 
@@ -304,28 +306,40 @@ def compute_acrypto3_unit_weights(
     h4_close: np.ndarray,
     d1_funding: np.ndarray,
     coins: List[str],
+    rp_weights: Tuple[float, float, float] = (0.33, 0.33, 0.34),
 ) -> Dict[str, Any]:
-    """Combine P1+P2+P3 with regime gates and compute LW-CC 60d portfolio annualized volatility."""
+    """Combine P1+P2+P3 (V3.2 Carver) with true LW-CC ex-ante scaling & non-cancelled g_p2/g_p3 gates."""
     regime = compute_regime_signals(d1_close, h4_close, coins)
     w1 = compute_p1_carry_xs(d1_close, d1_funding)
-    w2 = compute_p2_resmom_dm(d1_close, coins) * regime["g_p2"]
-    w3 = compute_p3_h4_fast(h4_close, d1_funding) * regime["g_p3"]
+    w2 = compute_p2_resmom_dm(d1_close, coins)
+    w3 = compute_p3_h4_fast(h4_close, d1_funding)
 
-    # Risk-parity equal-risk blend across the 3 pillars (normalize each active pillar to unit gross)
-    w_comb = np.zeros(len(coins), dtype=float)
-    active_pillars = 0
-    for wp in (w1, w2, w3):
-        g = float(np.sum(np.abs(wp)))
-        if g > 1e-9:
-            w_comb += wp / g
-            active_pillars += 1
-    if active_pillars > 0:
-        w_comb /= active_pillars
-
-    # Estimate annualized portfolio volatility using 60d Ledoit-Wolf Constant-Correlation covariance
+    # 60d Ledoit-Wolf Constant-Correlation daily covariance
     ret_d = _pct_change(d1_close)
     ret_win = np.nan_to_num(ret_d[-60:], nan=0.0)
     cov_lw, lw_delta = lw_constant_correlation(ret_win)
+    cov_lw = np.nan_to_num(cov_lw, nan=0.0)
+
+    def _scale_engine(wv: np.ndarray) -> np.ndarray:
+        if float(np.sum(np.abs(wv))) < 1e-9:
+            return np.zeros_like(wv, dtype=float)
+        v = math.sqrt(max(1e-12, float(wv @ cov_lw @ wv)))
+        return wv * (0.01 / v)
+
+    # Preserve P1 dispersion brake (<15% -> L1 norm 0.5) & true P2 DM brake g_p2 AFTER ex-ante 1%/d scaling
+    g1_scale = min(1.0, float(np.sum(np.abs(w1))))
+    s_w1 = _scale_engine(w1) * g1_scale
+    s_w2 = _scale_engine(w2) * float(regime["g_p2"])
+
+    # V3.2 Carver cap on P3: caps ex-ante vol at 1%/d in broad trends, NEVER inflates 1-2 lone coins in range!
+    if float(np.sum(np.abs(w3))) < 1e-9:
+        s_w3 = np.zeros_like(w3, dtype=float)
+    else:
+        v3 = math.sqrt(max(1e-12, float(w3 @ cov_lw @ w3)))
+        s_w3 = (w3 * min(1.0, 0.01 / v3)) * float(regime["g_p3"])
+
+    w_comb = rp_weights[0] * s_w1 + rp_weights[1] * s_w2 + rp_weights[2] * s_w3
+
     port_var_d = float(w_comb @ cov_lw @ w_comb)
     port_vol_ann = max(0.05, math.sqrt(max(1e-10, port_var_d) * 365.0))
 
@@ -335,9 +349,9 @@ def compute_acrypto3_unit_weights(
         "lw_delta": round(lw_delta, 4),
         "regime": regime,
         "pillar_gross": {
-            "P1": round(float(np.sum(np.abs(w1))), 4),
-            "P2": round(float(np.sum(np.abs(w2))), 4),
-            "P3": round(float(np.sum(np.abs(w3))), 4),
+            "P1": round(float(np.sum(np.abs(s_w1))), 4),
+            "P2": round(float(np.sum(np.abs(s_w2))), 4),
+            "P3": round(float(np.sum(np.abs(s_w3))), 4),
         },
     }
 

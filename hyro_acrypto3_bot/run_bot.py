@@ -99,6 +99,29 @@ def save_state(path: Path, state: Dict[str, Any]) -> None:
     path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def adjust_hl_price_for_blofin_inst(coin: str, inst_id: str, hl_px: float) -> float:
+    """Convert Hyperliquid 1000x-prefixed quotes (kPEPE, kBONK, kSHIB...) to BloFin 1x quote scale when needed."""
+    if hl_px <= 0:
+        return hl_px
+    is_hl_k_prefix = len(coin) >= 2 and coin[0] == "k" and coin[1].isupper()
+    is_blofin_1000 = inst_id.upper().startswith("1000")
+    if is_hl_k_prefix and not is_blofin_1000:
+        return hl_px / 1000.0
+    if not is_hl_k_prefix and is_blofin_1000:
+        return hl_px * 1000.0
+    return hl_px
+
+
+def format_veto_telegram_line(veto_res: Dict[str, Any]) -> str:
+    """Format clear Telegram status line for HyroTrader Veto Rouge / Feu Vert."""
+    rv = float(veto_res.get("rv_ratio", 0.0))
+    er = float(veto_res.get("er30", 0.0))
+    fd = float(veto_res.get("funding_disp_ann", 0.0)) * 100.0
+    if veto_res.get("veto"):
+        return f"🔴 Veto Rouge: ACTIF — {veto_res.get('reason', 'BLOCKED')} (ER30={er:.2f} | Fund={fd:.1f}%)"
+    return f"🟢 Feu Vert Hyro: CLEAR (RV7/60={rv:.2f}≤1.80 | ER30={er:.2f} | Fund={fd:.1f}%)"
+
+
 def plan_rebalance_orders(
     *,
     client: BloFinV1Client,
@@ -141,7 +164,8 @@ def plan_rebalance_orders(
             delta_usd = delta_w * init_bal
             side = "buy" if delta_usd > 0 else "sell"
             is_reduce = bool(abs(tw) < abs(cw) and tw * cw >= 0)
-            hl_px = float(panel.get("mark_prices", {}).get(coin, 0.0))
+            hl_px_raw = float(panel.get("mark_prices", {}).get(coin, 0.0))
+            hl_px = adjust_hl_price_for_blofin_inst(coin, inst_id, hl_px_raw)
             exec_px = float(pos.mark_price) if (pos is not None and pos.mark_price > 0) else hl_px
             contracts = 0.0
 
@@ -729,11 +753,14 @@ def main() -> None:
     save_state(state_path, state)
 
     if args.notify_telegram:
+        veto_line = format_veto_telegram_line(veto_res)
+        q_days = int(state.get("qualifying_days", 0))
         send_telegram(
-            f"<b>[Hyro A_Crypto3 v3 H4 — {preset.name}]</b>\n"
+            f"<b>[Hyro A_Crypto3 V3.2 Carver H4 — {preset.name}]</b>\n"
             f"Env: {report['env']} ({args.execution_mode}) | Equity: ${equity:,.2f} ({wd.eq_rel*100:+.2f}%)\n"
             f"σ_target: {target_vol*100:.1f}% | Gross: {gross_w:.2f}x | Margin est.: {est_margin_pct:.1f}% E_0\n"
-            f"Ordres batch: {len(orders_plan)} | Régime R: {sig['regime']['R_comp']:+.2f}"
+            f"Ordres batch: {len(orders_plan)} | Régime R: {sig['regime']['R_comp']:+.2f} | Jours qualif: {q_days}/{preset.min_qualifying_days}\n"
+            f"{veto_line}"
         )
 
     print(json.dumps(report, indent=2))
