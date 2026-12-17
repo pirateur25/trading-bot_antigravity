@@ -9,8 +9,8 @@
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9929.2254,
-  "last_run_utc": "2026-12-17T04:16:02Z",
+  "last_equity_usd": 9919.6209,
+  "last_run_utc": "2026-12-17T04:31:17Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.05543,
@@ -25,7 +25,7 @@
       "sign": -1
     },
     "FARTCOIN-USDT": {
-      "peak_w": 0.017438,
+      "peak_w": 0.017455,
       "sign": -1
     },
     "LTC-USDT": {
@@ -33,11 +33,11 @@
       "sign": 1
     },
     "NEAR-USDT": {
-      "peak_w": 0.044312,
+      "peak_w": 0.044348,
       "sign": -1
     },
     "PUMP-USDT": {
-      "peak_w": 0.013031,
+      "peak_w": 0.013078,
       "sign": -1
     },
     "SOL-USDT": {
@@ -49,7 +49,7 @@
       "sign": 1
     },
     "TAO-USDT": {
-      "peak_w": 0.023323,
+      "peak_w": 0.023337,
       "sign": -1
     },
     "TRUMP-USDT": {
