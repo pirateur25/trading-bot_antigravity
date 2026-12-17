@@ -122,6 +122,33 @@ def format_veto_telegram_line(veto_res: Dict[str, Any]) -> str:
     return f"🟢 Feu Vert Hyro: CLEAR (RV7/60={rv:.2f}≤1.80 | ER30={er:.2f} | Fund={fd:.1f}%)"
 
 
+def format_h4_telegram_message(
+    *,
+    preset: Any,
+    env_label: str,
+    execution_mode: str,
+    equity: float,
+    eq_rel: float,
+    target_vol: float,
+    gross_w: float,
+    est_margin_pct: float,
+    n_orders: int,
+    r_comp: float,
+    q_days: int,
+    veto_res: Dict[str, Any],
+) -> str:
+    """Format the full H4 Telegram status message (tested against every HyroPreset)."""
+    veto_line = format_veto_telegram_line(veto_res)
+    qual_part = f" | Jours qualif: {q_days}/{preset.min_qual_days}" if preset.min_qual_days > 0 else ""
+    return (
+        f"<b>[Hyro A_Crypto3 V3.2 Carver H4 — {preset.name}]</b>\n"
+        f"Env: {env_label} ({execution_mode}) | Equity: ${equity:,.2f} ({eq_rel*100:+.2f}%)\n"
+        f"σ_target: {target_vol*100:.1f}% | Gross: {gross_w:.2f}x | Margin est.: {est_margin_pct:.1f}% E_0\n"
+        f"Ordres batch: {n_orders} | Régime R: {r_comp:+.2f}{qual_part}\n"
+        f"{veto_line}"
+    )
+
+
 def plan_rebalance_orders(
     *,
     client: BloFinV1Client,
@@ -753,14 +780,21 @@ def main() -> None:
     save_state(state_path, state)
 
     if args.notify_telegram:
-        veto_line = format_veto_telegram_line(veto_res)
-        q_days = int(state.get("qualifying_days", 0))
         send_telegram(
-            f"<b>[Hyro A_Crypto3 V3.2 Carver H4 — {preset.name}]</b>\n"
-            f"Env: {report['env']} ({args.execution_mode}) | Equity: ${equity:,.2f} ({wd.eq_rel*100:+.2f}%)\n"
-            f"σ_target: {target_vol*100:.1f}% | Gross: {gross_w:.2f}x | Margin est.: {est_margin_pct:.1f}% E_0\n"
-            f"Ordres batch: {len(orders_plan)} | Régime R: {sig['regime']['R_comp']:+.2f} | Jours qualif: {q_days}/{preset.min_qualifying_days}\n"
-            f"{veto_line}"
+            format_h4_telegram_message(
+                preset=preset,
+                env_label=report["env"],
+                execution_mode=args.execution_mode,
+                equity=equity,
+                eq_rel=wd.eq_rel,
+                target_vol=target_vol,
+                gross_w=gross_w,
+                est_margin_pct=est_margin_pct,
+                n_orders=len(orders_plan),
+                r_comp=float(sig["regime"]["R_comp"]),
+                q_days=int(state.get("qualifying_days", 0)),
+                veto_res=veto_res,
+            )
         )
 
     print(json.dumps(report, indent=2))

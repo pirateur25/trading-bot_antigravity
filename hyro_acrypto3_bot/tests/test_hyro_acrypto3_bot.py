@@ -810,6 +810,7 @@ def test_k_prefix_1000x_price_adjustment_and_veto_telegram_line() -> None:
     """kPEPE (HL 1000x) vs PEPE-USDT (BloFin 1x) must NOT false-trigger divergence guard; real 40% gap still skips."""
     from hyro_acrypto3_bot.run_bot import (
         adjust_hl_price_for_blofin_inst,
+        format_h4_telegram_message,
         format_veto_telegram_line,
         plan_rebalance_orders,
     )
@@ -859,6 +860,26 @@ def test_k_prefix_1000x_price_adjustment_and_veto_telegram_line() -> None:
     line_red = format_veto_telegram_line({"veto": True, "reason": "ACUTE_VOL_SHOCK (RV7/RV60=1.99 > 1.80)", "rv_ratio": 1.99, "er30": 0.74, "funding_disp_ann": 0.252})
     assert "🟢 Feu Vert Hyro: CLEAR" in line_ok and "1.29" in line_ok
     assert "🔴 Veto Rouge: ACTIF" in line_red and "ACUTE_VOL_SHOCK" in line_red
+
+    # Verify full Telegram message formats cleanly for EVERY HyroPreset (eval & funded)
+    for pr in PRESETS.values():
+        msg = format_h4_telegram_message(
+            preset=pr,
+            env_label="demo",
+            execution_mode="post_only",
+            equity=9980.0,
+            eq_rel=-0.002,
+            target_vol=0.142,
+            gross_w=0.30,
+            est_margin_pct=5.5,
+            n_orders=4,
+            r_comp=-0.86,
+            q_days=2,
+            veto_res={"veto": False, "reason": "CLEAR_TO_LAUNCH", "rv_ratio": 1.29, "er30": 0.47, "funding_disp_ann": 0.208},
+        )
+        assert "V3.2 Carver" in msg and "🟢 Feu Vert Hyro: CLEAR" in msg
+        if pr.min_qual_days > 0:
+            assert f"Jours qualif: 2/{pr.min_qual_days}" in msg
 
 
 
