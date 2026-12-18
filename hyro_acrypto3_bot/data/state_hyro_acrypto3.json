@@ -9,15 +9,15 @@
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9886.6474,
-  "last_run_utc": "2026-12-18T16:31:19Z",
+  "last_equity_usd": 9872.5654,
+  "last_run_utc": "2026-12-18T16:45:56Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.058132,
       "sign": 1
     },
     "ADA-USDT": {
-      "peak_w": 0.014167,
+      "peak_w": 0.014181,
       "sign": 1
     },
     "BTC-USDT": {
@@ -25,7 +25,7 @@
       "sign": -1
     },
     "DOGE-USDT": {
-      "peak_w": 0.007089,
+      "peak_w": 0.007106,
       "sign": -1
     },
     "ENA-USDT": {
@@ -33,11 +33,11 @@
       "sign": 1
     },
     "ETH-USDT": {
-      "peak_w": 0.021301,
+      "peak_w": 0.021346,
       "sign": -1
     },
     "LINK-USDT": {
-      "peak_w": 0.076206,
+      "peak_w": 0.076506,
       "sign": -1
     },
     "LTC-USDT": {
@@ -45,7 +45,7 @@
       "sign": 1
     },
     "MON-USDT": {
-      "peak_w": 0.047836,
+      "peak_w": 0.049148,
       "sign": -1
     },
     "NEAR-USDT": {
@@ -57,11 +57,11 @@
       "sign": 1
     },
     "PUMP-USDT": {
-      "peak_w": 0.00638,
+      "peak_w": 0.00639,
       "sign": -1
     },
     "SOL-USDT": {
-      "peak_w": 0.034868,
+      "peak_w": 0.035096,
       "sign": -1
     },
     "STRK-USDT": {
@@ -81,7 +81,7 @@
       "sign": 1
     },
     "XMR-USDT": {
-      "peak_w": 0.010916,
+      "peak_w": 0.010925,
       "sign": 1
     },
     "XRP-USDT": {
