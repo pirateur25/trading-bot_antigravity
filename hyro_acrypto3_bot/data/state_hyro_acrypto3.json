@@ -8,9 +8,9 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": true,
   "initial_balance_usd": 10000.0,
-  "last_action": "H4_REBALANCE",
-  "last_equity_usd": 9951.1555,
-  "last_run_utc": "2026-12-19T20:04:39Z",
+  "last_action": "WATCHDOG_OK",
+  "last_equity_usd": 9942.359,
+  "last_run_utc": "2026-12-19T20:16:01Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.058132,
