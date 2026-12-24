@@ -9,8 +9,8 @@
   "had_qualifying_exposure_today": true,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9977.4415,
-  "last_run_utc": "2026-12-24T20:45:58Z",
+  "last_equity_usd": 9969.5286,
+  "last_run_utc": "2026-12-24T21:01:41Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.046501,
@@ -37,7 +37,7 @@
       "sign": 1
     },
     "LINK-USDT": {
-      "peak_w": 0.033494,
+      "peak_w": 0.033585,
       "sign": -1
     },
     "NEAR-USDT": {
