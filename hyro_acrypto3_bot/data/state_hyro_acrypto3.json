@@ -9,8 +9,8 @@
   "had_qualifying_exposure_today": true,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9949.8523,
-  "last_run_utc": "2026-12-24T10:31:30Z",
+  "last_equity_usd": 9944.7195,
+  "last_run_utc": "2026-12-24T10:46:01Z",
   "open_peak_notional_frac": {
     "BNB-USDT": {
       "peak_w": 0.036223,
@@ -29,15 +29,15 @@
       "sign": 1
     },
     "HYPE-USDT": {
-      "peak_w": 0.007676,
+      "peak_w": 0.007678,
       "sign": 1
     },
     "MON-USDT": {
-      "peak_w": 0.008292,
+      "peak_w": 0.008349,
       "sign": -1
     },
     "NEAR-USDT": {
-      "peak_w": 0.045864,
+      "peak_w": 0.045875,
       "sign": -1
     },
     "ONDO-USDT": {
