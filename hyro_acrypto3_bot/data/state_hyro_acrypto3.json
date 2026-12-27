@@ -1,16 +1,16 @@
 {
   "challenge_started": true,
-  "counted_profit_rel": -0.00523,
-  "current_utc_day": "2026-12-26",
+  "counted_profit_rel": -0.009018,
+  "current_utc_day": "2026-12-27",
   "day_locked": false,
-  "day_start_equity": 9947.7017,
+  "day_start_equity": 9909.8222,
   "endgame_btc_opened_day": null,
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9910.8207,
-  "last_run_utc": "2026-12-26T23:45:58Z",
+  "last_equity_usd": 9909.8222,
+  "last_run_utc": "2026-12-27T00:01:38Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.048005,
