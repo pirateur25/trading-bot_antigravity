@@ -8,9 +8,9 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9890.9269,
-  "last_run_utc": "2026-12-28T04:01:39Z",
+  "last_action": "H4_REBALANCE",
+  "last_equity_usd": 9892.1711,
+  "last_run_utc": "2026-12-28T04:04:37Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.0316,
@@ -29,7 +29,7 @@
       "sign": -1
     },
     "ENA-USDT": {
-      "peak_w": 0.022706,
+      "peak_w": 0.022754,
       "sign": 1
     },
     "ETH-USDT": {
@@ -39,6 +39,10 @@
     "HYPE-USDT": {
       "peak_w": 0.008466,
       "sign": 1
+    },
+    "LINK-USDT": {
+      "peak_w": 0.026714,
+      "sign": -1
     },
     "NEAR-USDT": {
       "peak_w": 0.056397,
