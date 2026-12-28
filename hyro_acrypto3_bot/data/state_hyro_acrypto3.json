@@ -9,8 +9,8 @@
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9897.3662,
-  "last_run_utc": "2026-12-28T05:46:04Z",
+  "last_equity_usd": 9898.8566,
+  "last_run_utc": "2026-12-28T06:01:56Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.0316,
