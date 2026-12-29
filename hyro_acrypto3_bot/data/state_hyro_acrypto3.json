@@ -9,11 +9,11 @@
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9925.7153,
-  "last_run_utc": "2026-12-29T03:16:00Z",
+  "last_equity_usd": 9925.1583,
+  "last_run_utc": "2026-12-29T03:31:27Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
-      "peak_w": 0.042166,
+      "peak_w": 0.042188,
       "sign": 1
     },
     "ADA-USDT": {
@@ -29,7 +29,7 @@
       "sign": -1
     },
     "ENA-USDT": {
-      "peak_w": 0.022978,
+      "peak_w": 0.023011,
       "sign": 1
     },
     "ETH-USDT": {
@@ -41,15 +41,15 @@
       "sign": 1
     },
     "LINK-USDT": {
-      "peak_w": 0.036632,
+      "peak_w": 0.036666,
       "sign": -1
     },
     "NEAR-USDT": {
-      "peak_w": 0.070163,
+      "peak_w": 0.070286,
       "sign": -1
     },
     "ONDO-USDT": {
-      "peak_w": 0.012976,
+      "peak_w": 0.012977,
       "sign": 1
     },
     "PUMP-USDT": {
@@ -65,7 +65,7 @@
       "sign": 1
     },
     "SUI-USDT": {
-      "peak_w": 0.008406,
+      "peak_w": 0.008423,
       "sign": -1
     },
     "TAO-USDT": {
