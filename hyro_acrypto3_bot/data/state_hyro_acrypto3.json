@@ -8,9 +8,9 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9892.7964,
-  "last_run_utc": "2026-12-29T08:01:39Z",
+  "last_action": "H4_REBALANCE",
+  "last_equity_usd": 9894.7346,
+  "last_run_utc": "2026-12-29T08:04:42Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.056172,
@@ -25,7 +25,7 @@
       "sign": -1
     },
     "DOGE-USDT": {
-      "peak_w": 0.032771,
+      "peak_w": 0.037911,
       "sign": -1
     },
     "ENA-USDT": {
@@ -40,20 +40,24 @@
       "peak_w": 0.011109,
       "sign": 1
     },
-    "LINK-USDT": {
-      "peak_w": 0.037189,
-      "sign": -1
+    "LTC-USDT": {
+      "peak_w": 0.008757,
+      "sign": 1
     },
     "NEAR-USDT": {
       "peak_w": 0.071269,
       "sign": -1
     },
     "ONDO-USDT": {
-      "peak_w": 0.013044,
+      "peak_w": 0.01015,
+      "sign": -1
+    },
+    "PEPE-USDT": {
+      "peak_w": 0.044886,
       "sign": 1
     },
     "PUMP-USDT": {
-      "peak_w": 0.016742,
+      "peak_w": 0.023007,
       "sign": 1
     },
     "SOL-USDT": {
@@ -77,7 +81,7 @@
       "sign": 1
     },
     "XRP-USDT": {
-      "peak_w": 0.027864,
+      "peak_w": 0.029574,
       "sign": -1
     }
   },
