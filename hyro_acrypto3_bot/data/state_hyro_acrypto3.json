@@ -1,19 +1,19 @@
 {
   "challenge_started": true,
-  "counted_profit_rel": -0.010135,
-  "current_utc_day": "2026-12-28",
+  "counted_profit_rel": -0.009124,
+  "current_utc_day": "2026-12-29",
   "day_locked": false,
-  "day_start_equity": 9898.6527,
+  "day_start_equity": 9908.7666,
   "endgame_btc_opened_day": null,
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9904.1646,
-  "last_run_utc": "2026-12-28T23:46:21Z",
+  "last_equity_usd": 9908.7666,
+  "last_run_utc": "2026-12-29T00:01:49Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
-      "peak_w": 0.041574,
+      "peak_w": 0.041841,
       "sign": 1
     },
     "BTC-USDT": {
@@ -61,7 +61,7 @@
       "sign": 1
     },
     "SUI-USDT": {
-      "peak_w": 0.008339,
+      "peak_w": 0.008343,
       "sign": -1
     },
     "TAO-USDT": {
