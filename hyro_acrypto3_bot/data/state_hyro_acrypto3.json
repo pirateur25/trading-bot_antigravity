@@ -8,9 +8,9 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9890.2397,
-  "last_run_utc": "2026-12-29T12:01:37Z",
+  "last_action": "H4_REBALANCE",
+  "last_equity_usd": 9888.2028,
+  "last_run_utc": "2026-12-29T12:04:34Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.056172,
@@ -36,12 +36,12 @@
       "peak_w": 0.010467,
       "sign": 1
     },
+    "FARTCOIN-USDT": {
+      "peak_w": 0.022335,
+      "sign": -1
+    },
     "HYPE-USDT": {
       "peak_w": 0.011109,
-      "sign": 1
-    },
-    "LTC-USDT": {
-      "peak_w": 0.008828,
       "sign": 1
     },
     "NEAR-USDT": {
