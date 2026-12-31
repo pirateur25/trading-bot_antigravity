@@ -8,9 +8,9 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": true,
   "initial_balance_usd": 10000.0,
-  "last_action": "H4_REBALANCE",
-  "last_equity_usd": 9864.8793,
-  "last_run_utc": "2026-12-31T20:04:30Z",
+  "last_action": "WATCHDOG_OK",
+  "last_equity_usd": 9861.0945,
+  "last_run_utc": "2026-12-31T20:15:57Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.061659,
