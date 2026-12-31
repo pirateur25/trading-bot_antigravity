@@ -6,11 +6,11 @@
   "day_start_equity": 9886.9403,
   "endgame_btc_opened_day": null,
   "first_payout_done": false,
-  "had_qualifying_exposure_today": false,
+  "had_qualifying_exposure_today": true,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9903.2804,
-  "last_run_utc": "2026-12-31T01:01:48Z",
+  "last_equity_usd": 9890.2361,
+  "last_run_utc": "2026-12-31T01:16:07Z",
   "open_peak_notional_frac": {
     "AAVE-USDT": {
       "peak_w": 0.056172,
@@ -31,10 +31,6 @@
     "ETH-USDT": {
       "peak_w": 0.010467,
       "sign": 1
-    },
-    "NEAR-USDT": {
-      "peak_w": 0.080601,
-      "sign": -1
     },
     "ONDO-USDT": {
       "peak_w": 0.022468,
@@ -69,7 +65,7 @@
       "sign": 1
     },
     "XRP-USDT": {
-      "peak_w": 0.043253,
+      "peak_w": 0.043394,
       "sign": -1
     }
   },
