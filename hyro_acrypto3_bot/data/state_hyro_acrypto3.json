@@ -8,25 +8,33 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9841.743,
-  "last_run_utc": "2027-01-01T16:01:33Z",
+  "last_action": "H4_REBALANCE",
+  "last_equity_usd": 9839.3715,
+  "last_run_utc": "2027-01-01T16:04:32Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.061659,
       "sign": 1
     },
-    "BTC-USDT": {
-      "peak_w": 0.047281,
+    "AVAX-USDT": {
+      "peak_w": 0.012541,
       "sign": -1
     },
-    "DOGE-USDT": {
-      "peak_w": 0.039022,
+    "BTC-USDT": {
+      "peak_w": 0.047281,
       "sign": -1
     },
     "ENA-USDT": {
       "peak_w": 0.005191,
       "sign": 1
+    },
+    "FARTCOIN-USDT": {
+      "peak_w": 0.010845,
+      "sign": -1
+    },
+    "LINK-USDT": {
+      "peak_w": 0.036092,
+      "sign": -1
     },
     "NEAR-USDT": {
       "peak_w": 0.052083,
@@ -39,6 +47,10 @@
     "PEPE-USDT": {
       "peak_w": 0.04536,
       "sign": 1
+    },
+    "POPCAT-USDT": {
+      "peak_w": 0.007529,
+      "sign": -1
     },
     "PUMP-USDT": {
       "peak_w": 0.035629,
@@ -55,10 +67,6 @@
     "SUI-USDT": {
       "peak_w": 0.005262,
       "sign": -1
-    },
-    "UNI-USDT": {
-      "peak_w": 0.017419,
-      "sign": 1
     },
     "WLD-USDT": {
       "peak_w": 0.047508,
