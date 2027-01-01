@@ -8,16 +8,16 @@
   "first_payout_done": false,
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
-  "last_action": "H4_REBALANCE",
-  "last_equity_usd": 9871.979,
-  "last_run_utc": "2027-01-01T00:04:39Z",
+  "last_action": "WATCHDOG_OK",
+  "last_equity_usd": 9875.025,
+  "last_run_utc": "2027-01-01T00:16:06Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.061659,
       "sign": 1
     },
     "AVAX-USDT": {
-      "peak_w": 0.009055,
+      "peak_w": 0.009067,
       "sign": -1
     },
     "BTC-USDT": {
@@ -29,7 +29,7 @@
       "sign": -1
     },
     "ENA-USDT": {
-      "peak_w": 0.005674,
+      "peak_w": 0.005679,
       "sign": 1
     },
     "HYPE-USDT": {
@@ -61,7 +61,7 @@
       "sign": 1
     },
     "UNI-USDT": {
-      "peak_w": 0.016929,
+      "peak_w": 0.01697,
       "sign": 1
     },
     "WLD-USDT": {
@@ -73,7 +73,7 @@
       "sign": 1
     },
     "XRP-USDT": {
-      "peak_w": 0.043628,
+      "peak_w": 0.043725,
       "sign": -1
     }
   },
