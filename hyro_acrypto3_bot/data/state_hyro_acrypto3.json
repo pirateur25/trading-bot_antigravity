@@ -1,16 +1,16 @@
 {
   "challenge_started": true,
-  "counted_profit_rel": -0.011307,
-  "current_utc_day": "2026-12-31",
+  "counted_profit_rel": -0.012789,
+  "current_utc_day": "2027-01-01",
   "day_locked": false,
-  "day_start_equity": 9886.9403,
+  "day_start_equity": 9872.1181,
   "endgame_btc_opened_day": null,
   "first_payout_done": false,
-  "had_qualifying_exposure_today": true,
+  "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9870.0124,
-  "last_run_utc": "2026-12-31T23:45:57Z",
+  "last_equity_usd": 9872.1181,
+  "last_run_utc": "2027-01-01T00:01:38Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.061659,
@@ -79,6 +79,6 @@
   },
   "payout_locked": false,
   "preset": "CFG_V3_2STEP_P1",
-  "qualifying_days": 5,
+  "qualifying_days": 6,
   "soft_trimmed_today": false
 }
