@@ -9,8 +9,8 @@
   "had_qualifying_exposure_today": false,
   "initial_balance_usd": 10000.0,
   "last_action": "WATCHDOG_OK",
-  "last_equity_usd": 9857.9782,
-  "last_run_utc": "2027-01-01T12:46:00Z",
+  "last_equity_usd": 9857.4547,
+  "last_run_utc": "2027-01-01T13:01:51Z",
   "open_peak_notional_frac": {
     "ADA-USDT": {
       "peak_w": 0.061659,
@@ -61,7 +61,7 @@
       "sign": -1
     },
     "UNI-USDT": {
-      "peak_w": 0.017254,
+      "peak_w": 0.017283,
       "sign": 1
     },
     "WLD-USDT": {
@@ -69,7 +69,7 @@
       "sign": 1
     },
     "XMR-USDT": {
-      "peak_w": 0.008486,
+      "peak_w": 0.008488,
       "sign": 1
     },
     "XRP-USDT": {
